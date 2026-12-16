@@ -1130,6 +1130,7 @@ public class MainActivity extends Activity {
         boolean glReady = j.optBoolean("glReady", false);
         boolean gmsSysReady = j.optBoolean("gmsSysReady", false);
         boolean backupReady = j.optBoolean("checkinBackupReady", false);
+        boolean accountBackupFlag = j.optBoolean("accountBackupReady", false);
         boolean wl = j.optBoolean("whitelisted", false);
         boolean gmsRestricted = j.optBoolean("gmsRestricted", false);
         boolean playRestricted = j.optBoolean("playRestricted", false);
@@ -1160,11 +1161,13 @@ public class MainActivity extends Activity {
         }
 
         boolean netBlocked = gmsRestricted || playRestricted;
-        boolean missingId = androidId.isEmpty() || "0".equals(androidId);
+        boolean verified = j.optBoolean("unblockVerified", false);
+        boolean accountReady = j.optBoolean("accountReady", false);
+        boolean missingId = (androidId.isEmpty() || "0".equals(androidId)) && !verified;
 
         if (mounted) {
             setMetric(dotGms, valGms, subGms, pal.okDot, "已系统级挂载", pal.okFg,
-                    "GMS " + gmsVer + (backupReady ? " · ID已备份" : ""));
+                    "GMS " + gmsVer + (backupReady ? " · ID已备份" : "") + (accountBackupFlag ? " ﾷ 账号已备份" : ""));
             if (netBlocked) {
                 setMetric(dotNet, valNet, subNet, pal.warnDot, "HAware 受限", pal.warnFg, "正在准备自动放行");
             } else if (missingId) {
@@ -1258,6 +1261,13 @@ public class MainActivity extends Activity {
                     btnPrimary.setOnClickListener(v -> triggerAction("unblock_only", "执行 HAware 网络放行与 Checkin 校验..."));
                     txtHint.setText("请点击上方按钮完成 HAware 放行与 Checkin");
                 }
+            } else if (!accountReady) {
+                // Readiness gate: recovery chain finished (unblock VERIFIED) but the post-rescan
+                // system_server is still booting (heavy GMS registration) — account service not up yet.
+                setBadge("系统服务就绪中…", pal.infoBg, pal.infoStroke, pal.infoFg, pal.infoDot);
+                btnPrimary.setEnabled(false);
+                btnPrimary.setText("系统服务就绪中…");
+                txtHint.setText("恢复链已完成，账号服务仍在启动（约数分钟）；就绪后将自动提示可打开 Play");
             } else if (uncertified) {
                 setBadge("网络已通 · 待 Play 保护认证", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
                 if (recoverySessionActive) {
