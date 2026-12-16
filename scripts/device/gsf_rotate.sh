@@ -109,12 +109,17 @@ for f in "$GSERV_DB" "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE" "$GSF_LEGACY_XM
   fi
 done
 
-# M9 v4: Verify ALL critical identity files were backed up non-empty before proceeding.
+# M9 v5: Verify ALL critical identity files were backed up — non-empty AND content matches.
 for _check in "$GSERV_DB:$PREV_DIR/gservices.db" "$CHECKIN_XML:$PREV_DIR/Checkin.xml" "$TOKEN_FILE:$PREV_DIR/checkin_id_token" "$PSTATE_FILE:$PREV_DIR/persistent_state_data_store.pb" "$GSF_LEGACY_XML:$PREV_DIR/CheckinService.xml" "$GSF_LEGACY_TOKEN:$PREV_DIR/security_token"; do
   _src="${_check%%:*}"
   _bak="${_check##*:}"
   if [ -s "$_src" ] && [ ! -s "$_bak" ]; then
-    echo "GSF_ROTATE_FAILED backup-error=$(basename "$_src") not copied non-empty"
+    echo "GSF_ROTATE_FAILED backup-error=$(basename "$_src") not copied"
+    rm -rf "$PREV_DIR" 2>/dev/null || true
+    exit 1
+  fi
+  if [ -s "$_src" ] && [ -s "$_bak" ] && ! cmp -s "$_src" "$_bak" 2>/dev/null; then
+    echo "GSF_ROTATE_FAILED backup-error=$(basename "$_src") content mismatch (truncated copy)"
     rm -rf "$PREV_DIR" 2>/dev/null || true
     exit 1
   fi
@@ -221,7 +226,9 @@ if [ -s "$PSTATE_FILE" ]; then
   [ -s "$BACKUP_DIR/persistent_state_data_store.pb" ] || BACKUP_FAIL=1
 fi
 if [ "$BACKUP_FAIL" -eq 1 ]; then
-  echo "GSF_ROTATE_WARN backup-write-incomplete — checkin_backup may be stale"
+  echo "GSF_ROTATE_FAILED backup-write-incomplete — checkin_backup not updated"
+  rm -rf "$PREV_DIR" 2>/dev/null || true
+  exit 1
 fi
 
 printf '[%s] GSF_ROTATE old=%s new=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${OLD_ID:-none}" "$NEW_ID" >> "$HIST" 2>/dev/null || true
