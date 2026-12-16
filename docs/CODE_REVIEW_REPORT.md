@@ -1,312 +1,131 @@
-# 全仓代码审查报告（honor-pad-9pro-gms）— 复核修订版
+# 全仓代码审查与合并复核报告（honor-pad-9pro-gms）
 
 - 日期：2026-12-16
-- 审查范围：3 Java 源文件 + 7 shell 脚本 + 2 C/构建 + Manifest，共 3508 行
-- 复核方法：逐项对照当前工作树源码、AGENTS.md 不变量与实际调用链，修正原报告中的误报、严重度偏差与不可行修复建议
-- 状态标记：✅ 真需修复；⚠️ 条件成立/可选加固；❌ 误报或无需修改；⬇️ 降级
-- **修复状态（2026-12-16 commit 43d551d + 四轮返工）**：阶段 1+2 全部 23 项已修复（H1-H6 + M1-M14 + L7/L9/L12），含三轮返工修正：
-  - H4：`( cmd )` 真实子 shell + `rc=$?` 标记（reader 捕获 markerRc）；无 marker = 连接断→抛异常
-  - M7：standalone 锁写 ts+token；末尾无条件删锁已移除（trap token 校验生效）
-  - M11：直接 rish 捕获 getenforce 输出；未知状态拒绝提权
-  - M12：token 归属校验释放锁；陈旧阈值 10min；ts 在 mkdir 后立即写入
-  - M5：`ACCOUNT_SNAPSHOT_SKIPPED_NO_ROOT_PORT` 降级标记
-  - M9：6 个关键文件 tmp+mv+非空验证 + `cmp -s` 内容完整性校验
-  - M10：先删旧备份再写（仅新源存在时）；`BACKUP_FAIL` → exit 1 失败退出
-  - M6：`cleanupLockSilently()` 确保锁清理不因 sendRootCommand 异常跳过
-  - M2：超时 15s→30s（基本通过，未拆分）
-  - unblock_gms.sh：仅新源存在时删旧备份；无 `|| true` 吞
-  APK 已重建（静态/编译验证，设备侧待实测）
+- 合并基线：本地 `main` = `bfe53a4`（`fix: fourth rework round ...`），合并上游 `upstream/main` = `c7a19ec`（包含上游 `v1.2.5` / `v1.2.6` 变更）
+- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）；未推送远端。
+- 本文档记录合并后工作树的实际代码状态与验证范围。**原报告中“commit 43d551d + 四轮返工 23 项全部已修复 / 全 ✅ / 设备侧已验证”等表述已撤销**：那些提交是本次合并前的返工记录，不能等同于合并后代码已在真机通过验证。
 
-## 一、复核结论摘要
-
-原报告发现汇总为 **6 HIGH / 14 MEDIUM / 17 LOW**。复核后按实际影响重新归类：
-
-| 复核类别 | 数量 | 条目 |
-|---|---:|---|
-| 高优先级需修 | 5 | H1、H2、H4、H5、M4（原 MEDIUM，实际应升 HIGH） |
-| 中优先级需修 | 13 | H6（原 HIGH，降级）、M1、M2、M3、M5、M6、M7、M8、M9、M10、M11、M12、M14 |
-| 条件成立/可选加固 | 2 | H3（需实测路径类型）、M13（仅独立运行场景） |
-| 真问题、低优先 | 10 | L1、L2、L3、L6、L7、L8、L9、L12、L13、L14 |
-| 误报或无需修改 | 7 | L4、L5、L10、L11、L15、L16、L17 |
-
-**关键修正**：
-
-- **M4 实际应升为 HIGH**：Shizuku 冷启动路径缺少 GMS/GSF 应用数据还原，是该 fork W19 适配的核心功能缺口。
-- **H2 仅影响 Termux 回退路径**：APK 内置脚本路径已包含 `gsf_rotate.sh`。
-- **H3 依赖路径类型**：仓库文档未证明 `gservices_disk_cache` 是目录；若为文件则 `rm -f` 已生效。改为 `rm -rf` 安全，应改，但“从未清除/导致 BadAuthentication”的因果证据不足。
-- **H5 范围更大**：`ShellWorker.java` 与 `root-on.sh` 同样用 `|| true; echo MOUNT_OK` 掩盖挂载失败。
-- **H6 降为 MEDIUM**：正常 `dumpsys` 通常能解析 `userId=`，但无回退会导致解析失败时静默误报。
-- **M5/M6 的修复建议/事实描述有误**：uid 2000 无法靠 `suid` 读 0700 应用私有数据；直接通道 `restore_full` 的异常路径同样不写 `STATE=FAILED`。
-- **M13 主链路不受影响**：`gsf_rotate.sh` 从 `unblock_gms.sh` 调用时继承其已导出的 `BOOTCLASSPATH/DEX2OATBOOTCLASSPATH/CLASSPATH`。
-- **LOW 中 L4/L5/L10/L11/L15/L16/L17 不应按原报告修改**，理由见第四节。
+> [!IMPORTANT]
+> **验证边界（如实声明）**
+> - 本次只完成了**静态检查与主机侧编译核验**（详见第五节）。
+> - **没有做任何设备侧实测**：`adb devices` 为空，未连接平板；未验证真实开机/重启恢复、GhostLock 提权、`mount --bind`、`pkill system_server`、Shizuku 冷启动、HAware 放行、Checkin/GSF 轮换、UI 自动流程、锁并发抢占等运行时行为。
+> - 静态检查/编译通过**不等于**真机验证通过；本次也未证明可重复构建（APK 构建会按需下载 Shizuku 依赖，并使用本机 keystore 签名；当前离线主机缺少 `zip` 命令时验证使用了临时兼容包装器）。
 
 ---
 
-## 二、HIGH 发现逐项复核
+## 一、合并整合结论
 
-### H1. ✅已修 `scripts/termux/root-off.sh:27` — `--full` 在 umount 失败后仍执行 `setenforce 1`
+### 1. 冲突文件（14 个）
 
-**问题成立**：`--full` 执行：
+`AGENTS.md`、`README.md`、`app/AndroidManifest.xml`、`app/src/com/dytchem/rodgms/MainActivity.java`、`app/src/com/dytchem/rodgms/RootBridge.java`、`app/src/com/dytchem/rodgms/ShellWorker.java`、`assets/architecture.svg`、`docs/TECHNICAL_NOTES.md`、`scripts/device/gsf_rotate.sh`、`scripts/device/post_rescan.sh`、`scripts/device/unblock_gms.sh`、`scripts/termux/root-off.sh`、`scripts/termux/root-on.sh`、`tools/build.sh`。
 
-```sh
-umount /system/priv-app 2>/dev/null; umount /system/etc/permissions 2>/dev/null; setenforce 1; getenforce
-```
+整合原则：
+- 保留 ROD-W19 适用性门禁（`ROD-W19` / SDK `34` / 内核 `5.10.66-android12-9-ge639f4185278`）与不变量（`gl_sdy` 不退出、挂载期间不 `setenforce 1`、`u:r:shell:s0`、双 `BOOTCLASSPATH`、白名单、cgroup 脱离等）。
+- 采用上游 `v1.2.5`/`v1.2.6` 的统一恢复锁、事务式备份、6 小时宽限阈值、Shizuku/root 双通道改动、文档与版本号 `1.2.6`（`versionCode=13`）。
+- 保留本地此前返工修复，并补齐合并中发现的锁权限/租约原子性/空 token guard 回收等问题。
 
-两次 `umount` 的退出码都被忽略。若 bind mount 仍 busy，脚本仍在 `shell_data_file` 挂载于 `/system/priv-app` 时切回 Enforcing，违反 AGENTS.md 不变量 1，可能触发系统服务大量拒绝访问并直接重启。`--full` 虽是手动路径，但属于安全红线，必须修复。
+### 2. 主要合并后实现
 
-**修复**：
-
-```sh
-umount /system/priv-app 2>/dev/null; rc1=$?
-umount /system/etc/permissions 2>/dev/null; rc2=$?
-if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then
-  echo "ERROR: umount failed (rc=$rc1/$rc2) — refusing setenforce 1 per invariant 1" >&2
-  exit 1
-fi
-setenforce 1
-```
-
-### H2. ✅已修 `scripts/termux/root-on.sh:69-74` — 同步脚本列表缺 `gsf_rotate.sh`（Termux 路径）
-
-**问题成立，但范围限定为 Termux 回退路径**：同步循环只拷贝 `unblock_gms.sh`、`grant_perms_shell.sh`、`post_rescan.sh`，但 `unblock_gms.sh:180` 调用 `/data/local/tmp/gsf_rotate.sh`。仅通过 `root-on.sh` 部署的设备会缺失该脚本，导致 `GSF_ROTATE_FAILED` 后 `UNBLOCK_VERIFY_FAILED`。
-
-APK 路径的 `RootBridge.BUNDLED_ASSETS` 与 `buildRootAssetCopyCmd()` 已包含 `gsf_rotate.sh`，不受影响。
-
-**修复**：
-
-```sh
-for f in unblock_gms.sh gsf_rotate.sh grant_perms_shell.sh post_rescan.sh; do
-```
-
-### H3. ✅已修 ⚠️ `scripts/device/gsf_rotate.sh:46,159` — `rm -f` 是否能清除 `gservices_disk_cache`
-
-**复核结论：条件成立，需先实测路径类型**：
-
-- `VENDING_GSERV_CACHE=/data/user/0/com.android.vending/files/gservices_disk_cache`。
-- 如果该路径是**目录**，`rm -f` 不递归删除，清理确实无效，需要改 `rm -rf`。
-- 如果该路径是普通**文件**，`rm -f` 已能删除，原报告“从未被清除/轮换脚本目的被架空”为误报。
-- 仓库文档仅说明需清除该缓存，没有记录其文件类型；建议在设备上执行 `ls -ld "$VENDING_GSERV_CACHE"` 确认。
-
-**修复**：改为 `rm -rf "$VENDING_GSERV_CACHE"` 对文件与目录都安全，可顺手统一；但不应在未确认前把“导致 BadAuthentication”写成已证实因果。
-
-### H4. ✅已修 `app/src/com/dytchem/rodgms/RootBridge.java:121-153` — `:34567` 通道缺显式成功/失败语义
-
-**问题成立（严重度可视为偏高 MEDIUM / HIGH 边界）**：
-
-- `sendRootCommand` 仅依赖终止标记 `__RCMD_<nano>__`；若 `gl_sdy` 中途死亡，socket EOF 会使 `readLine()` 返回 null，方法返回**部分输出**而不抛异常。
-- 读取超时才会抛 `SocketTimeoutException`。
-- 多数调用方实际会检查自己的 stdout marker（`UNBLOCK_VERIFIED_OK`、`MOUNT_OK`、`GSF_ROTATE_OK` 等），所以“所有调用方都把部分输出当权威”表述夸大；但协议本身确实无法可靠区分“完整执行”和“中途断连”。
-
-**修复**：payload 中增加带 `$?` 的显式成功/失败标记（不能像原报告伪代码那样无条件输出），读取时要求成功标记出现且失败标记不出现，并同步检查现有调用方的 marker 处理。
-
-### H5. ✅已修 `RootBridge.java:597-601`、`ShellWorker.java:295-298`、`scripts/termux/root-on.sh:124` — `mount --bind` 失败被掩盖
-
-**问题成立，且影响范围比原报告更大**：
-
-三处均执行 `mount --bind ... 2>/dev/null || true` 后无条件输出 `MOUNT_OK`。挂载失败（残留挂载 EBUSY、SELinux 拒绝等）仍会继续启动 `post_rescan.sh`，UI 显示恢复中，但系统实际未挂载，用户会等待不会完成的 rescan。
-
-**修复**（三处一致）：
-
-```sh
-mount --bind '...' /system/priv-app 2>/dev/null; rc1=$?
-mount --bind '...' /system/etc/permissions 2>/dev/null; rc2=$?
-if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi
-# 验证实际挂载与目标文件可见
-echo MOUNT_OK
-```
-
-### H6. ✅已修 ⬇️✅ `app/src/com/dytchem/rodgms/ShellWorker.java:142-148` — uid 解析无回退（降为 MEDIUM）
-
-**问题成立，但严重度降为 MEDIUM**：
-
-`gms_uid`/`play_uid` 仅通过 `dumpsys package ... userId=` 解析。若字段格式变化或输出为空，`inspect-uids` 被跳过，`gmsRestricted`/`playRestricted` 保持 0，UI 会显示网络放行正常。`RootBridge` 通道已使用 `/data/system/packages.list` + 默认 10223/10299，Shizuku 通道应保持一致。
-
-**修复**：
-
-```sh
-gms_uid=$(awk '/^com\.google\.android\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); gms_uid=${gms_uid:-10223}
-play_uid=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null); play_uid=${play_uid:-10299}
-```
+- **统一恢复锁协议**（`RootBridge.java`、`ShellWorker.java`、`post_rescan.sh`、`root-on.sh`、`unblock_gms.sh`）：
+  - 锁目录 `/data/local/tmp/gms_restore.lock`，短互斥 `/data/local/tmp/gms_restore.lock.guard`。
+  - 持有者写入唯一 `token` 与 `ts`；租约 `180s`，心跳间隔 `15s`；`ts` 更新使用临时文件 + `mv` 原子替换，并 `chmod 644` 保证另一通道可读。
+  - 锁/guard 由 root 创建时执行 `chown 2000:2000`、`chmod 700`，`token`/`ts` 设为 `644`，保证 uid=2000（Shizuku）与 root 两通道都能读取并安全参与 stale 抢占。
+  - guard 回收同时校验观测值与移动后的 token/ts/目录 mtime；对于 token 为空、ts 缺失或非数字的陈旧 guard，可用目录 mtime（`stat -c %Y`）作为年龄回退并在 30 秒后回收，避免死锁；同时避免误删刚创建的 guard。
+  - 仅在当前 token 匹配时释放锁；`root-on.sh` 的 `restore_full` 与 App 两条通道将 `LOCK_HELD=1 LOCK_TOKEN=<token>` 交接给 `post_rescan.sh`，由 `post_rescan.sh` 校验 token 后接管释放；`unblock_gms.sh` 收到调用方 `LOCK_TOKEN` 时只启动临时心跳、不释放调用方锁。
+  - `restore_full` 同步/异步通道均精确返回 `RESCAN_STARTED`，`MainActivity.triggerAction` 使用 `safeRes.equals("RESCAN_STARTED")` 判定成功；失败/超时路径写入 `STATE=FAILED` 并按约定保留锁或释放。
+- **`post_rescan.sh`**：统一锁校验/获取、心跳、挂载检查失败 `MOUNT_NOT_ACTIVE`、`system_server` 等待后仍存活则跳过账号还原（`SYSTEM_SERVER_STILL_ALIVE`）、`harden_port_34567` 双栈校验、失败状态与日志。
+- **`root-off.sh`**：采用上游 `--full` 语义：先 `umount`，检查 `/proc/mounts` 中两个挂载点均已消失后才 `setenforce 1`，输出 `UNMOUNTED_SELINUX=` / `STILL_MOUNTED_SELINUX=`；不清除 `gl_sdy`，不执行 `--keep-permissive`。
+- **`root-on.sh`**：保留 ROD-W19 门禁与 `getenforce` 捕获重试（未知状态拒绝提权）、同步列表包含 `gsf_rotate.sh`、统一锁串行化挂载/放行/重扫与 token 交接、挂载 `rc1/rc2` + 文件 + `mount | grep gms_sys` 校验。Termux 并发入口在提权通道就绪前的极早期竞态仍以真机并发验证为准。
+- **`unblock_gms.sh`**：保留本地 `RETRY_UNBLOCK`/`RETRY_REUNBLOCK`/`GSF_GRACE_REFRESHED`/smartpower 保护，并入上游 3 次状态读取、严格数字 expiry、6 小时宽限、最长 10 秒轮询复查，以及事务式 `checkin_backup` 更新（失败时保留旧备份并将 `BACKUP_UPDATE_FAILED` 纳入最终成功判据、状态/历史日志）。
+- **`gsf_rotate.sh`**：自包含 `CLASSPATH`/双 `BOOTCLASSPATH` 推导与静态回退；重复停止应用下清理两个 Play 缓存（`rm -rf`）；等待身份文件后校验 `gservices.db`/`checkin_id_token`；回滚失败显式上报；`rotation_prev` 使用 manifest 记录存在文件并聚合恢复结果；新身份备份更新采用“全量 staging（temp → chmod 600 → `cmp`）→ 旧备份移至 `.old` → 发布 → 失败回滚旧备份/清理新发布”的事务式流程。
+- **`AndroidManifest.xml` / App**：版本 `1.2.6`（`versionCode=13`）；`MainActivity` 区分“确认不匹配”与“身份缺失/未知”，`accountReady=false` 时 10 秒轮询，异常分类日志；`ShellWorker` 解析 `dumpsys` 失败时用 `/data/system/packages.list` 回退并默认 GMS/Play UID `10223` / `10306`；Shizuku `restore_full` 在挂载后通过 `:34567` root 通道还原 GMS/GSF 应用数据；`grant_perms`/`unblock_only`/`rotate_grace` 账号快照在根通道不可用时记录降级标记/错误，不伪造成功。
+- **网络工具与文档**：保留 `tools/HonorNetworkControl.java`（删除旧 `.smali` 副本），更新 `tools/build.sh`、`app/build.sh`、`README.md`、`AGENTS.md`、`docs/TECHNICAL_NOTES.md` 等冲突内容。
+- **Play Store 合规**：仓库和 APK 均不包含 `Phonesky.apk`/GMS 安装包，不生成 debug 重签的 Play Store；文档继续要求使用官方原版 Play Store。`app/build.sh` 生成的 `RODGmsHelper.apk` 是项目自身管理 App，使用本地项目 keystore（CN=`ROD GMS Helper`）签名，与 Play Store 签名无关。
 
 ---
 
-## 三、MEDIUM 发现逐项复核
+## 二、原审查发现逐项当前状态
 
-### M1. ✅已修 `RootBridge.java:63-81` — `execShell` 无超时且异常泄漏子进程
+状态说明：✅ **代码已整合（仅静态/编译核验，待真机验证）**；⚠️ **代码已加固但仍有运行前提/残留风险需真机验证**；❌ **原报告误报或无需修改**。
 
-**问题成立，原修复不完整**：`p.waitFor()` 无超时，且异常/中断时未销毁子进程。但代码先 `readLine()` 直到 EOF 再 `waitFor()`；若子进程挂起且不关闭 stdout，仅给 `waitFor` 加超时仍会永久阻塞在 `readLine()`。
+### HIGH
 
-**修复**：为读取路径本身加超时/可中断机制（或先异步等待+超时 `destroyForcibly()`），`finally` 中确保 `p.destroyForcibly()`。
-
-### M2. ✅已修 `RootBridge.java:478` — `getStatusDirectRoot` 约 40 条语句共用 15s 超时
-
-**问题成立（事实需修正）**：包含多次 `dumpsys`、`pm`、`app_process` 与文件扫描，15s 在系统繁忙时偏紧。但超时会抛 `SocketTimeoutException`，由 `refreshStatus()` 捕获后不渲染部分 JSON；报告所说“UI 渲染部分状态 JSON”实际发生在 H4 的 EOF 部分输出场景。
-
-**修复**：拆分为 2-3 段命令或提高超时，并配合 H4 显式完成标记。
-
-### M3. ✅已修 `RootBridge.java:520-521` — `compatOk` 在身份缺失时误判
-
-**问题成立**：`model/sdk/kernel` 在命令末尾输出，命令被截断（M2 超时异常不进入此处，主要是 H4 部分输出/其他通道空输出）时缺失，`isCompatDevice` 返回 false，UI 显示“内核不匹配”并禁用全部按钮。
-
-**修复**：缺失值按“未知”处理并允许重试/告警；只有三个字段都确认且不匹配时才硬阻断。
-
-### M4. ✅已修（应升 HIGH）`ShellWorker.java:279-313` — Shizuku 通道 `restore_full` 缺应用数据还原
-
-**问题成立，且是冷启动主路径的重要功能缺口**：
-
-- `RootBridge.java:610-627` 直接 root 通道会在挂载后还原 `ACCOUNT_BACKUP` 中的 GMS/GSF `databases/`、`shared_prefs/`。
-- `ShellWorker.restore_full` 只挂载并启动 `post_rescan.sh`，跳过了这一步。
-- `post_rescan.sh` 只还原 `accounts_ce.db`/`accounts_de.db`，不还原 GMS/GSF 应用数据。冷启动时若 `:34567` 未开，`MainActivity` 走 Shizuku 通道，会丢失 W19 适配所解决的 GMS/GSF 应用数据还原。
-
-**原报告理由有误**：uid 2000 不能通过 `suid` 读取 0700 的应用私有目录；正确做法是在 `startGhostLockIfNeeded()` 建立 `:34567` 后，通过 root 通道执行与 `RootBridge` 相同的 `appDataRestore`。
-
-### M5. ✅已修（问题成立，修复建议需重写）`ShellWorker.java:249-274` — Shizuku 通道权限/放行后缺账号快照
-
-**问题成立**：`grant_perms` 只快照 vending；`unblock_only`/`rotate_grace` 也没有补账号快照。直接通道在 `grant_perms` 和 `unblock_only` 完成后都会 `snapshotAccountViaShell(true)`。
-
-**原修复错误**：不能简单调用 `snapshotAccountViaShell(false)`，因为 uid 2000 读不了 GMS/GSF 私有数据（pit 9 已实测）。应在 root 通道可用时（例如 `unblock_only` 已启动 GhostLock 后）经 `:34567` 执行 fast root 快照；若仅做 Shizuku 权限刷新且 `:34567` 未开，则无法完成账号快照，应明确记录降级/提示。
-
-### M6. ✅已修（事实需修正）`ShellWorker.java:286-312` — `restore_full` 异常不写 `STATE=FAILED`
-
-**问题成立，但原报告说“直接通道会写”不符合实际**：
-
-- `ShellWorker.restore_full` 在 `writeState("EXPLOIT")` 后抛异常时，外层 catch 只释放锁返回 `ERR:`，状态文件停在 `EXPLOIT`/`MOUNTING`/`RESCANNING`。
-- `RootBridge.runActionDirectRoot("restore_full")` 的 `NO_GMS_SYS`、挂载失败和异常 catch 路径也都没有写 `STATE=FAILED`，只删除锁目录并返回错误。
-
-**修复**：两条通道及所有失败分支统一写入 `STATE=FAILED`（释放锁前）。
-
-### M7. ✅已修（锁设计需统一）`scripts/device/post_rescan.sh:44,188` — `LOCK` 只删不建，脚本自身无并发保护
-
-**问题成立**：App 路径中锁由 `RootBridge`/`ShellWorker` 在调用前创建、`post_rescan.sh` 末尾删除；但脚本自身从不创建/持有锁。Termux `root-on.sh` 直接启动 `post_rescan.sh` 时没有任何锁，两个并发实例都会 `pkill -9 system_server` 并覆盖账号 DB。
-
-**修复注意**：不能简单在 `post_rescan.sh` 开头 `mkdir "$LOCK"`，否则 App 路径会因调用方已创建锁而总是中止。需要统一锁所有权：例如由 `post_rescan.sh` 独占创建并让调用方等待，或用参数/环境变量区分“调用方已持锁”。
-
-### M8. ✅已修 `post_rescan.sh:64-72` — 等待 `system_server` 死亡无失败分支
-
-**问题成立**：20 次循环后若 `pidof system_server` 仍成功，仍会覆盖 `accounts_ce.db`/`accounts_de.db`，违背注释声称的“旧 AMS 已死才写库”，可能导致还原被存活 AMS 内存缓存覆盖。
-
-**修复**：循环后再次检查 `pidof system_server`，仍存活则记录 `SYSTEM_SERVER_STILL_ALIVE` 并跳账号还原，不要静默继续。
-
-### M9. ✅已修 `scripts/device/gsf_rotate.sh:51-58` — `restore_one` 吞 `cp` 失败
-
-**问题成立**：`cp -f "$src" "$dst" 2>/dev/null || return 0` 使回滚复制失败被当成成功；且开头的备份循环也用 `|| true` 忽略失败。回滚失败时脚本仍打印 `GSF_ROTATE_FAILED`，看起来像已恢复旧身份。
-
-**修复**：`restore_one` 返回失败码，`restore_prev` 聚合失败并输出明确的 rollback 失败信息/退出码；备份阶段也应校验关键文件是否复制成功。
-
-### M10. ✅已修 `scripts/device/gsf_rotate.sh:147-154` — 等 DB/token 后不检查结果
-
-**问题成立**：等待 `gservices.db`/`checkin_id_token` 最多 10 秒，循环结束后不判断是否等到；随后无条件清理缓存并打印 `GSF_ROTATE_OK`。若 DB/token 缺失，`checkin_backup` 不会更新或仍为旧身份，下次恢复可能复活旧身份。
-
-**修复**：循环后检查 `-s "$GSERV_DB"` 与 `-s "$TOKEN_FILE"`，任一缺失则 `restore_prev "db-token-missing"` 并以失败退出。
-
-### M11. ✅已修 `scripts/termux/root-on.sh:98-112` — 启动 gl_sdy 前仅检查端口
-
-**问题成立**：启动 `gl_sdy` 前只检查 `:34567`。若 SELinux 已是 Permissive 但端口关闭，当前代码会再次 spawn `gl_sdy`，违反 AGENTS.md 不变量 2（一次开机不跑两次 GhostLock）；`ShellWorker.startGhostLockIfNeeded()` 已有该保护，`root-on.sh` 缺失。
-
-**修复**：spawn 前用 `rtest` 检查 `getenforce`，若为 Permissive 且端口关闭则中止并提示先重启。
-
-### M12. ✅已修 `scripts/termux/auto_restore.sh:5` — 无锁，并发触发 root-on
-
-**问题成立（边界路径）**：Termux Boot 的 `auto_restore.sh` 与手动 `shortcut-restore-google.sh` 都可能同时运行 `root-on.sh`，两者都见端口关闭并竞速提权。
-
-**修复**：锁应放在 `root-on.sh`（或共享调用层）而不是只放 `auto_restore.sh`，这样手动入口也受保护。
-
-### M13. ✅已修 ⚠️ `scripts/device/gsf_rotate.sh:12,116` — 独立运行时不导出 CLASSPATH/BOOTCLASSPATH
-
-**部分成立，降为低/中优先**：正常调用链 `unblock_gms.sh` 在调用前已 `export BOOTCLASSPATH/DEX2OATBOOTCLASSPATH/CLASSPATH`，`sh` 子进程会继承，主链路不受影响。仅当有人直接独立运行 `gsf_rotate.sh` 时，`[ -n "$CLASSPATH" ]` 为 false 导致预放行被跳过、`app_process` 可能失败。
-
-**修复**：脚本自身导出 `CLASSPATH=/data/local/tmp/network-control.dex` 并按 `unblock_gms.sh` 逻辑重推导双 BCP（带静态回退），属于自包含加固。
-
-### M14. ✅已修 `MainActivity.java:1297-1303` — “系统服务就绪中…”无周期刷新
-
-**问题成立**：挂载且无网络/Checkin 问题时，`accountReady=false` 分支禁用主按钮且没有安排轮询。`progressPollRunnable` 只在 `lockActive` 时调度；`post_rescan` 结束释放锁后若账号服务仍启动中，UI 会一直停在该状态，直到用户手动点“刷新”或切后台再回来。
-
-**修复**：在该等待分支挂低频（约 10s）`probeChannelAndRefresh()`，就绪后进入正常绿色状态并停止轮询。
-
----
-
-## 四、LOW 发现复核
-
-| # | 文件:行 | 复核结论 | 说明与建议 |
-|---|---|---|---|
-| L1 | `RootBridge.java:188` | ✅ 真问题（低） | asset `mv` 失败被忽略且仍写入 stamp；应检查命令输出/校验目标文件存在和大小。 |
-| L2 | `RootBridge.java:176` | ✅ 真问题（低） | stamp 检查无并发保护；并发部署可能共用 `.tmp` 文件。可加锁或改为独立临时名+事后验证。 |
-| L3 | `RootBridge.java:104` | ✅ 真问题（低） | 日志轮转 `renameTo` 失败静默；可写新文件再 rename/容忍并记录。 |
-| L4 | `ShellWorker.java:15,18` | ❌ 无需修改 | `ShellWorker(Context)` 不是确定死代码；Shizuku UserService 支持无参/Context 构造器，保留兼容更稳妥，删除无收益。 |
-| L5 | `ShellWorker.java:36` | ❌ 误报 | `exploit_static` 是 `GhostLock-ROD-W09` 上游产物名，作为 `/sdcard/Download/exploit_static` 等候选回退是兼容设计，不是过时引用。 |
-| L6 | `MainActivity.java:194` | ✅ 真问题（低） | 每次 900ms 轮询新建线程，属资源开销；可复用一个 executor。 |
-| L7 | `MainActivity.java:1437` | ✅ 真问题（低） | catch 把所有异常统一描述为“连接重置”，日志误导；可区分 `DeadObjectException`/超时与其他异常。 |
-| L8 | `MainActivity.java:284,332` | ✅ 真问题（低，加固） | exported launcher activity 信任 `from_rescan` extra；影响限于 UI 自动流程和 `busy` 状态，不构成数据/提权漏洞。可选加固。 |
-| L9 | `gsf_rotate.sh:19` | ✅ 真问题（低） | 默认 `PLAY_UID=10306` 与 `unblock_gms.sh` 的 `10299` 不一致；仅在 `packages.list` 解析失败时生效，应对齐。 |
-| L10 | `post_rescan.sh:112` | ❌ 无需修改 | 硬编码 `10223` 只用于探测 netpolicy 服务是否返回 `Result: Parcel(`；UID 是否对应当前 GMS 不影响服务就绪判断。 |
-| L11 | `root-on.sh:141` | ❌ 误报 | `GMS_SYS_READY`、`SHELL_GRANT_DONE`、`SELINUX=`、`PORT_34567` 都与实际日志匹配；仅 `After restricted` 可能不出现，且该命令带 `|| true`，只是输出过滤无功能影响。 |
-| L12 | `unblock_gms.sh:212` | ✅ 真问题（低） | checkin 后重放行只调用一次 `run_unblock_pass`，没有初始路径的 3 次重试；可复用重试循环。 |
-| L13 | `root-on.sh:71` | ✅ 真问题（低） | `rish` 拷贝不验证完整性；可加文件大小/内容 marker 检查。 |
-| L14 | `gsf_rotate.sh:77` | ✅ 真问题（低） | `PREV_DIR` 无锁，并发独立轮换可能互删备份；可加锁或依赖统一上层锁。 |
-| L15 | 脚本 | ❌ 部分误报 | `root-on.sh`/`root-off.sh` 已有 `set -u`；设备脚本大量依赖未定义变量默认值，贸然全加可能引入故障，不建议批量修改。 |
-| L16 | `MainActivity.java:492` | ❌ 无需修改 | 写死 “SDK 34” 只是展示文本；目标设备固定 SDK 34 且已有 `compatOk` 门控，不是功能 bug。 |
-| L17 | `MainActivity.java:741` | ❌ 误报 | `post_rescan.sh:172` 明确 `set_state "PERMS"`，该分支可达（只是显示时间可能很短）。 |
-
----
-
-## 五、合规确认（复核修正）
-
-| 不变量 | 状态 | 证据/修正 |
+| 编号 | 原问题 | 当前状态与实现要点 |
 |---|---|---|
-| 1. 不 kill `gl_sdy` / 挂载期间不 `setenforce 1` | ✅ | `root-off.sh --full` 检查 umount 返回码，失败时拒绝 `setenforce 1`（H1）。 |
-| 2. 不跑两次 GhostLock | ✅ | `ShellWorker` + `root-on.sh` 均检查 Permissive+端口关闭并拒绝（M11）；`root-on.sh` 共享锁防并发（M12）。 |
-| 3. 不信任 `rish` 退出码 | ✅ | `rtest` 有 marker；`sendRootCommand` 子 shell + `rc=$?` 显式标记（H4）。 |
-| 4. 双 BCP env 从 zygote/system_server | ✅ | `RootBridge.java:422-430`、`unblock_gms.sh:17-28` 均有双 BCP 多 pid 提取与静态回退。 |
-| 6. `app_process` 前写 `u:r:shell:s0` | ✅ | 所有调用路径均已切换。 |
-| 8. `deviceidle` 白名单含 rodgms | ✅ | `grant_perms_shell.sh:15-20` 覆盖四个包。 |
-| 9. `pkill system_server` 前 cgroup 脱离 | ✅ | `post_rescan.sh:14-37` 对自身和 `gl_sdy` 执行。 |
+| H1 | `root-off.sh --full` 在 umount 失败后仍 `setenforce 1` | ✅ 现行脚本在 `umount` 后检查 `/proc/mounts` 两个挂载点均消失才执行 `setenforce 1`，否则保持现状并输出 `STILL_MOUNTED_SELINUX=`。 |
+| H2 | `root-on.sh` 同步脚本列表缺 `gsf_rotate.sh` | ✅ 同步列表为 `unblock_gms.sh gsf_rotate.sh grant_perms_shell.sh post_rescan.sh`；存在性检查包含 `gsf_rotate.sh`。 |
+| H3 | `gsf_rotate.sh` 用 `rm -f` 清理 `gservices_disk_cache` | ✅ 已统一为 `rm -rf`（对文件和目录都适用）。该路径在设备上的实际文件/目录类型仍建议真机确认并记录。 |
+| H4 | `:34567` 通道缺显式成功/失败语义 | ✅ `sendRootCommand` 将命令包裹在真实子 shell `( cmd )` 中并输出 `marker rc=$?`；未收到 marker 视为连接中断抛异常，`rc!=0` 也抛异常。调用方仍检查各自输出 marker，失败路径写 `STATE=FAILED`。 |
+| H5 | `mount --bind` 失败被 `|| true` 掩盖 | ✅ `RootBridge`、`ShellWorker`、`root-on.sh` 均检查 `rc1/rc2`、目标文件存在及 `mount | grep gms_sys`，失败输出 `MOUNT_FAILED` 并中止/置失败状态。 |
+| H6 | Shizuku 状态 UID 解析无回退 | ✅ `ShellWorker.getStatusJson` 先从 `dumpsys` 解析，失败回退 `packages.list`，默认 GMS `10223`、Play `10306`；已清除旧默认 `10299`。 |
 
-**命令注入/凭据**：shell 插值来自常量、固定 action 枚举、`getPackageCodePath()`；未发现硬编码凭据；GSF `android_id` 剪贴板导出为用户主动操作并标注。
+### MEDIUM
+
+| 编号 | 原问题 | 当前状态与实现要点 |
+|---|---|---|
+| M1 | `execShell` 无超时/异常泄漏子进程 | ✅ 改为独立读取线程 + `waitFor(30s)`；超时 `destroyForcibly()` 并返回 `shell timeout` 错误，finally 清理进程与读取线程。 |
+| M2 | `getStatusDirectRoot` 40 余条语句共用 15s 超时 | ✅ 超时提升为 30s，并有独立轻量轮询 `pollProgressDirectRoot`（900ms/1.5s 调用）避免频繁重型 `dumpsys`。 |
+| M3 | `compatOk` 身份缺失时误判不兼容 | ✅ `MainActivity` 区分“确认不匹配（拦截）”与“model/sdk/kernel 缺失（提示状态读取不完整并允许重试）”；`RootBridge` 仍输出兼容布尔值。 |
+| M4 | Shizuku 通道 `restore_full` 缺应用数据还原 | ✅ `ShellWorker.restore_full` 挂载成功后经 `:34567` root 通道还原 GMS/GSF `databases`/`shared_prefs` 并记录 `[RESTORE_FULL] appDataRestore=...`。 |
+| M5 | Shizuku 权限/放行后缺账号快照 | ✅ `grant_perms` 在 root 端口开放时执行根通道账号快照，否则标记 `ACCOUNT_SNAPSHOT_SKIPPED_NO_ROOT_PORT`；`unblock_only`/`rotate_grace` 完成后也会尝试账号快照并记录错误/降级，不把失败伪装为成功。 |
+| M6 | `restore_full` 异常不写 `STATE=FAILED` | ✅ `ShellWorker` 与 `RootBridge` 的异常/失败分支统一写 `STATE=FAILED`（写失败不掩盖原始错误），成功路径按状态机推进。 |
+| M7 | `post_rescan.sh` 无锁/只删不建 | ✅ 采用统一 guard+token 锁；调用方已持锁时要求 `LOCK_HELD=1` 且 token 匹配，否则 `LOCK_MISSING` + `STATE=FAILED` 退出；独立运行自行获取/心跳/释放。 |
+| M8 | 等待 `system_server` 死亡无失败分支 | ✅ 等待循环后再次检查 `pidof system_server`，仍存活则记录 `SYSTEM_SERVER_STILL_ALIVE` 并跳过账号还原（不静默继续写库）。 |
+| M9 | `gsf_rotate.sh` 吞 `cp` 失败 | ✅ `restore_one` 检查 `cp`/`chmod`/`cmp`/`mv` 并返回失败；`restore_prev` 聚合失败返回码并输出 `GSF_ROTATE_ROLLBACK_INCOMPLETE`（不完整回滚）与 `GSF_ROTATE_FAILED`。 |
+| M10 | 等 DB/token 后不检查结果/备份非事务 | ✅ 等待后检查 `-s "$GSERV_DB"` 与 `-s "$TOKEN_FILE"`，缺失则回滚失败；`gsf_rotate.sh` 与 `unblock_gms.sh` 的 `checkin_backup` 更新均先 staging（temp → chmod → `cmp`），失败保留/恢复所有旧备份并计入最终失败判据与历史日志。 |
+| M11 | `root-on.sh` 启动 `gl_sdy` 前仅检查端口 | ✅ 通过 `rish` 捕获 `getenforce`（多次重试），`Permissive` 且端口关闭时拒绝再次提权并提示重启；未知/空状态同样拒绝。 |
+| M12 | `auto_restore.sh` 无锁、并发入口 | ⚠️ 统一锁在 `root-on.sh` 的挂载/放行/重扫阶段生效（覆盖 Boot 与手动入口的主要危险段）；Termux 并发冷启动在提权端口尚未打开前的极早期竞态未在本环境实测，需真机/脚本并发验证。 |
+| M13 | `gsf_rotate.sh` 独立运行缺 `CLASSPATH`/BCP | ✅ 脚本自行导出 `CLASSPATH` 并多 PID 推导双 BCP（带静态回退），不依赖调用者环境。 |
+| M14 | `accountReady=false` 无周期刷新 | ✅ `MainActivity` 在该分支调度 `accountReadyPollRunnable`（约 10 秒）重试 `probeChannelAndRefresh()`，正常状态移除回调。 |
+
+### LOW（复核取舍）
+
+- 与调用链路直接相关且已在当前代码中确认的加固包括：L7（日志区分 `DeadObjectException`/连接重置/超时等异常）、L9（统一默认 Play UID `10306`）、L12（checkin 后再次放行增加 3 次重试）。
+- 原报告的误报/无需修改项（L4、L5、L10、L11、L15、L16、L17）未按误报建议修改。
+- 其余低优先项未在本次合并中逐项声称“已全部修复”；以当前工作树代码为准，仍需结合真机调试确认。
 
 ---
 
-## 六、修订后的修复计划
+## 三、不变量与合规风险自查
 
-### 阶段 1：核心安全与主路径功能（高优先）— ✅ 已完成
+| 项目 | 当前代码状态 | 验证范围 |
+|---|---|---|
+| 挂载期间不 `kill -9 gl_sdy` / 不 `setenforce 1` | `root-off.sh --full` 先卸载并检查 `/proc/mounts`；`post_rescan.sh`/`root-on.sh` 保留挂载校验与硬约束注释/逻辑 | 静态审查；未真机验证 |
+| 不重复运行 GhostLock | `root-on.sh` 检查 Permissive+端口关闭并拒绝；`ShellWorker.startGhostLockIfNeeded` 有对应门禁 | 静态审查；并发早期竞态见 M12 |
+| 不依赖 `rish` 退出码 | `rtest` 使用 `__RTEST_OK__`/`__RTEST_FAIL__` 输出标记与重试；`:34567` 命令使用 `rc=$?` 标记 | 静态审查；未真机验证 |
+| 双 `BOOTCLASSPATH`/`DEX2OATBOOTCLASSPATH` | `unblock_gms.sh`、`gsf_rotate.sh`、`RootBridge` 均从 `zygote64`/`system_server` 提取并带静态回退 | 静态审查；未真机验证 |
+| `app_process` 前切 `u:r:shell:s0` | `unblock_gms.sh`、`gsf_rotate.sh`、`RootBridge` 相关命令均先写入 `/proc/self/attr/current` | 静态审查；未真机验证 |
+| `deviceidle whitelist` 含 vending/gms/rodgms（及 gsf） | `grant_perms_shell.sh` 保留 4 包白名单与 appops/unfreeze | 静态审查；未真机验证 |
+| `pkill -9 system_server` 前脱离 cgroup | `post_rescan.sh` 自身与 `gl_sdy` 写入 PID 1/可用 cgroup 控制器 | 静态审查；未真机验证 |
+| 官方 Play Store/不 debug 重签 | 仓库/APK 无 Play Store APK；文档保留红线；Helper APK 使用自签 keystore，仅用于 Helper 自身 | 静态检查；未安装到真机验证 |
 
-| 序 | 编号 | 文件 | 改动要点 |
-|---|---|---|---|
-| 1 | H1 | `scripts/termux/root-off.sh` | umount 失败拒绝 `setenforce 1` |
-| 2 | H5 | `RootBridge.java`、`ShellWorker.java`、`root-on.sh` | 三处检查 mount 返回码并验证挂载后再报 `MOUNT_OK` |
-| 3 | M4 | `ShellWorker.java` | `startGhostLockIfNeeded()` 后经 `:34567` root 通道执行 GMS/GSF 应用数据还原 |
-| 4 | H2 | `scripts/termux/root-on.sh` | 同步列表加入 `gsf_rotate.sh` |
-| 5 | H4 | `RootBridge.java` | `sendRootCommand` 增加显式成功/失败 marker 并检查完整响应 |
-| 6 | H3 | `scripts/device/gsf_rotate.sh` | 设备实测路径类型；统一改 `rm -rf` 并记录验证 |
-| 7 | H6 | `ShellWorker.java` | uid 解析改用 `packages.list` + 10223/10299 回退 |
+---
 
-### 阶段 2：数据正确性与状态可信度 — ✅ 已完成
+## 四、残余风险 / 待真机验证清单
 
-| 序 | 编号 | 文件 | 改动要点 |
-|---|---|---|---|
-| 8 | M7 | `post_rescan.sh`、调用方 | 统一锁所有权，脚本自身防并发（兼顾 App 已持锁场景） |
-| 9 | M8 | `post_rescan.sh` | system_server 仍存活则跳过账号还原并记录 |
-| 10 | M9 | `gsf_rotate.sh` | 回滚 `cp` 失败传播并汇总退出状态 |
-| 11 | M10 | `gsf_rotate.sh` | 等待后检查 `gservices.db`/`checkin_id_token`，缺失则回滚失败 |
-| 12 | M11 | `root-on.sh` | spawn 前检查 `getenforce`，Permissive 无端口则拒绝并提示重启 |
-| 13 | M12 | `root-on.sh`/`auto_restore.sh` | 共享锁包裹 root-on，覆盖 Boot 与手动入口 |
-| 14 | M14 | `MainActivity.java` | accountReady 等待状态挂低频周期刷新 |
-| 15 | M1/M2/M3 | `RootBridge.java` | execShell 超时/销毁；状态命令拆分/超时；compatOk 未知与不匹配分离 |
-| 16 | M5/M6 | `ShellWorker.java`、`RootBridge.java` | 账号快照经 root 通道补齐；两条通道失败分支统一写 `STATE=FAILED` |
-| 17 | M13 | `gsf_rotate.sh` | 导出 CLASSPATH 并自包含双 BCP 推导（独立运行加固） |
+1. **全部运行时行为均未验证**：真实设备上的开机恢复、5 次重启循环、App Shizuku 冷启动路径与 root 直连路径、账号/应用数据/GSF ID 完整性。
+2. **锁并发**：`post_rescan.sh` 多实例、`root-on.sh` 与 App 同时触发、App 心跳与 `unblock_gms.sh` 调用方心跳、stale guard（空 token / 缺 ts）回收、`chown 2000:2000` 在设备 SELinux/文件系统上的实际效果，都需要真机并发/异常注入验证。
+3. **挂载失败路径**：构造残留挂载/EBUSY 场景，确认 `MOUNT_FAILED`、`STATE=FAILED` 与 `root-off.sh --full` 拒绝 `setenforce 1`。
+4. **GSF 轮换与备份事务**：`FORCE_ROTATE=1`、DB/token 缺失回滚、`checkin_backup` 写入失败保留旧备份、6 小时宽限边界（`>= 6h`）与 10 秒复查逻辑。
+5. **`gservices_disk_cache` 路径类型**：真机确认并记录 `ls -ld` 结果（虽然代码已改用 `rm -rf`）。
+6. **`accountReady=false` 自动刷新**与 UI 状态切换（M14）需真机等待观察。
+7. **Termux 并发冷启动早期提权竞态**（M12 中注明的边界）需真机或设备侧模拟验证。
+8. **可重复构建**：`app/build.sh` 依赖外部 Maven 下载（缓存缺失时）及本机 debug keystore 签名，本次不声明可重复构建。
 
-### 阶段 3：低优先质量项（按需）— ✅ 已完成（L7/L9/L12 已修，其余为误报/无需修改）
+---
 
-- 修复 L1、L2、L3、L6、L7、L8、L9、L12、L13、L14。
-- **不要修改** L4、L5、L10、L11、L15、L16、L17（见第四节复核理由）。
+## 五、本次静态/编译核验记录（2026-12-16）
 
-### 修复后验证
+已执行并通过：
+1. 全仓冲突标记检查（排除 `.git`/构建目录）无 `<<<<<<<`/`=======`/`>>>>>>>`；`git diff --check` 与 `git diff --cached --check` 无空白错误。
+2. Shell 语法检查：`sh -n scripts/device/*.sh` 与 `bash -n scripts/termux/*.sh scripts/termux/boot-gms-restore` 全部通过。
+3. 设备工具构建：`./tools/build.sh` 通过，生成静态 ARM64 `dist/suid`（`file` 显示 statically linked aarch64）与 `dist/network-control.dex`（`javac --release 17` + `d8`）。
+4. App 构建：`./app/build.sh` 通过（本机 `javac 17` + Android build-tools 34 + 临时 `zip` 兼容包装器补齐离线主机缺失的 `zip`），生成并签名 `dist/RODGmsHelper.apk`。
+5. APK 静态核对：`aapt2 dump badging` 显示 `package com.dytchem.rodgms`、`versionCode=13`、`versionName=1.2.6`、`compileSdk=34`；`apksigner verify` 通过（v3 签名，1 个签名者 CN=`ROD GMS Helper`，为管理 App 自签证书，非 Play Store 证书）；APK 内 6 个内置资产（`suid`、`network-control.dex`、`unblock_gms.sh`、`gsf_rotate.sh`、`grant_perms_shell.sh`、`post_rescan.sh`）与工作树/构建产物 SHA-256 一致；未包含任何 Play Store/GMS APK。
+6. `adb devices -l` 输出为空（无连接设备），因此未执行任何设备侧命令或真机测试。
 
-1. `bash -n scripts/termux/*.sh`、`sh -n scripts/device/*.sh` 语法检查。
-2. `javac --release 17` 编译 Java 源；`tools/build.sh` 构建 dex；`app/build.sh` 构建 APK + 签名验证。
-3. 设备侧：5 次重启→恢复循环（分别验证 APK Shizuku 冷启动路径与 Root 直连路径，确认账号/app 数据/GSF ID 全绿）。
-4. 构造 mount 失败场景（如 busy 挂载）确认 UI 不再进入假 rescan。
-5. `gsf_rotate.sh` 端到端：`FORCE_ROTATE=1` → `GSF_ROTATE_OK` + 新 aid；模拟 DB/token 缺失确认走回滚失败分支。
-6. `root-off.sh --full` 在挂载残留时确认拒绝 `setenforce 1`。
-7. 并发触发两个 `post_rescan.sh` 确认不双杀 system_server、不双还原账号。
-8. 设备实测 `ls -ld /data/user/0/com.android.vending/files/gservices_disk_cache` 确认 H3 类型并记录清除结果。
-9. 在 `accountReady=false` 状态等待数分钟确认 UI 自动刷新为可用（M14）。
+## 六、结论
+
+- 上游 `v1.2.5`/`v1.2.6` 的变更已按冲突逐项整合，本地 ROD-W19 适配与有效返工修复保留，工作树已消除冲突标记并完成阶段性质检。
+- 依据当前环境，只能确认**静态检查与本地编译/打包核验通过**，不能确认设备端功能、稳定性或可重复构建。
+- 后续需在已连接的真实 `ROD-W19` 设备上按第四节清单完成实测，再更新本报告为实测结论。

@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
@@ -32,6 +33,9 @@ final class RootBridge {
     static final String CHECKIN_BACKUP = GMS_SYS + "/checkin_backup";
     static final String ACCOUNT_BACKUP = GMS_SYS + "/account_backup";
     static final String LOCK_DIR = TMP_DIR + "/gms_restore.lock";
+    static final String LOCK_GUARD = LOCK_DIR + ".guard";
+    static final int LOCK_STALE_SECONDS = 180;
+    static final int LOCK_GUARD_STALE_SECONDS = 30;
     static final String STATE_FILE = TMP_DIR + "/gms_restore.state";
     static final String NET_STATE_FILE = TMP_DIR + "/gms_net.state";
     static final String HISTORY_LOG = TMP_DIR + "/rodgms_history.log";
@@ -52,10 +56,17 @@ final class RootBridge {
             "post_rescan.sh",
             "gl_sdy"
     };
+    private static final String[] REQUIRED_ASSETS = new String[]{
+            "suid",
+            "network-control.dex",
+            "unblock_gms.sh",
+            "gsf_rotate.sh",
+            "grant_perms_shell.sh",
+            "post_rescan.sh"
+    };
 
     private static final Object SNAPSHOT_LOCK = new Object();
     private static final Object LOG_LOCK = new Object();
-    private static volatile String lastSnapshottedVersion = "";
 
     private RootBridge() {
     }
@@ -63,25 +74,40 @@ final class RootBridge {
     static String execShell(String cmd) {
         StringBuilder sb = new StringBuilder();
         Process p = null;
+        Thread reader = null;
+        final StringBuffer outBuf = new StringBuffer();
         try {
             p = new ProcessBuilder("/system/bin/sh", "-c", cmd)
                     .redirectErrorStream(true)
                     .start();
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    sb.append(line).append('\n');
+            final Process proc = p;
+            reader = new Thread(() -> {
+                try (BufferedReader r = new BufferedReader(
+                        new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        outBuf.append(line).append('\n');
+                    }
+                } catch (Exception ignored) {
                 }
-            }
+            }, "execShell-reader");
+            reader.setDaemon(true);
+            reader.start();
             if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
                 p.destroyForcibly();
+                reader.join(1000);
+                sb.append(outBuf);
                 sb.append("ERR: shell timeout after 30s\n");
+            } else {
+                reader.join(2000);
+                sb.append(outBuf);
             }
         } catch (Exception e) {
+            sb.append(outBuf);
             sb.append("ERR: ").append(e.getMessage()).append('\n');
         } finally {
             if (p != null) p.destroyForcibly();
+            if (reader != null) reader.interrupt();
         }
         return sb.toString();
     }
@@ -168,6 +194,9 @@ final class RootBridge {
             // No marker = gl_sdy died mid-command or connection lost.
             throw new java.io.IOException("Root channel EOF without marker — gl_sdy may have died (partial output: " + out.length() + " chars)");
         }
+        if (!"rc=0".equals(markerRc)) {
+            throw new java.io.IOException("Root command failed (" + markerRc + "): " + out.toString().trim());
+        }
         return out.toString();
     }
 
@@ -178,9 +207,7 @@ final class RootBridge {
         String stamp = apk.lastModified() + ":" + apk.length();
         File stampFile = new File(destDir, ".apk_stamp");
         if (stamp.equals(readFileTrim(stampFile.getAbsolutePath()))
-                && new File(destDir, "unblock_gms.sh").isFile()
-                && new File(destDir, "gsf_rotate.sh").isFile()
-                && new File(destDir, "network-control.dex").isFile()) {
+                && hasRequiredAssets(destDir)) {
             return;
         }
         if (!destDir.exists() && !destDir.mkdirs()) {
@@ -188,6 +215,11 @@ final class RootBridge {
         }
         boolean isTmpDir = TMP_DIR.equals(destDir.getAbsolutePath());
         try (ZipFile zip = new ZipFile(apk)) {
+            for (String name : REQUIRED_ASSETS) {
+                if (zip.getEntry("assets/" + name) == null) {
+                    throw new IllegalStateException("APK 缺少内置资源: assets/" + name);
+                }
+            }
             for (String name : BUNDLED_ASSETS) {
                 ZipEntry entry = zip.getEntry("assets/" + name);
                 if (entry == null) continue;
@@ -208,10 +240,23 @@ final class RootBridge {
                         + tmpFile.getAbsolutePath() + "' '" + outFile.getAbsolutePath() + "'");
             }
         }
+        if (!hasRequiredAssets(destDir)) {
+            throw new IllegalStateException("内置工具部署不完整: " + destDir);
+        }
         try (FileWriter fw = new FileWriter(stampFile, false)) {
             fw.write(stamp + "\n");
         } catch (Exception ignored) {
         }
+    }
+
+    private static boolean hasRequiredAssets(File dir) {
+        for (String name : REQUIRED_ASSETS) {
+            File file = new File(dir, name);
+            if (!file.isFile() || file.length() <= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -220,7 +265,7 @@ final class RootBridge {
     static JSONObject pollProgressDirectRoot() throws Exception {
         String raw = sendRootCommand(
                 "echo \"__KV__:state=$(awk -F= '/^STATE=/{print $2; exit}' '" + STATE_FILE + "' 2>/dev/null)\"\n"
-                        + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
+                        + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); case \"$ts\" in ''|*[!0-9]*) ts=0 ;; esac; tok=$(cat '" + LOCK_DIR + "/token' 2>/dev/null || echo ''); now=$(date +%s); [ -n \"$tok\" ] && [ $((now - ts)) -lt " + LOCK_STALE_SECONDS + " ] && lock_act=1; fi\n"
                         + "echo \"__KV__:lockActive=$lock_act\"",
                 5000);
         JSONObject j = new JSONObject();
@@ -316,14 +361,187 @@ final class RootBridge {
     }
 
     static boolean isLockActiveJava() {
+        if (readFileTrim(LOCK_DIR + "/token").isEmpty()) return false;
         String tsStr = readFileTrim(LOCK_DIR + "/ts");
         if (tsStr.isEmpty()) return false;
         try {
             long ts = Long.parseLong(tsStr);
             long now = System.currentTimeMillis() / 1000L;
-            return (now - ts) < 180L;
+            return (now - ts) < LOCK_STALE_SECONDS;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    static String newLockToken() {
+        return "rod_" + Long.toHexString(System.currentTimeMillis()) + "_"
+                + Long.toHexString(System.nanoTime());
+    }
+
+    static String lockAcquireCommand(String token) {
+        return "TOKEN='" + token + "'\n"
+                + "LOCK='" + LOCK_DIR + "'\n"
+                + "GUARD='" + LOCK_GUARD + "'\n"
+                + "RESULT=BUSY\n"
+                + "i=0\n"
+                + "while [ \"$i\" -lt 5 ]; do\n"
+                + "  i=$((i + 1))\n"
+                + "  if mkdir \"$GUARD\" 2>/dev/null; then\n"
+                + "    chown 2000:2000 \"$GUARD\" 2>/dev/null || true\n"
+                + "    chmod 700 \"$GUARD\" 2>/dev/null || true\n"
+                + "    guard_ok=0\n"
+                + "    if printf '%s\\n' \"$TOKEN\" > \"$GUARD/token\" 2>/dev/null; then\n"
+                + "      gnow_w=$(date +%s 2>/dev/null || echo 0)\n"
+                + "      if printf '%s\\n' \"$gnow_w\" > \"$GUARD/ts.tmp.$$\" 2>/dev/null && mv -f \"$GUARD/ts.tmp.$$\" \"$GUARD/ts\" 2>/dev/null; then\n"
+                + "        chmod 644 \"$GUARD/token\" \"$GUARD/ts\" 2>/dev/null || true\n"
+                + "        [ \"$(cat \"$GUARD/token\" 2>/dev/null || echo '')\" = \"$TOKEN\" ] && guard_ok=1\n"
+                + "      else\n"
+                + "        rm -f \"$GUARD/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "      fi\n"
+                + "    fi\n"
+                + "    if [ \"$guard_ok\" -ne 1 ]; then\n"
+                + "      rmdir \"$GUARD\" 2>/dev/null || rm -rf \"$GUARD\" 2>/dev/null || true\n"
+                + "      sleep 1\n"
+                + "      continue\n"
+                + "    fi\n"
+                + "    if [ -d \"$LOCK\" ]; then\n"
+                + "      cur=$(cat \"$LOCK/token\" 2>/dev/null || echo '')\n"
+                + "      ts=$(cat \"$LOCK/ts\" 2>/dev/null || echo 0)\n"
+                + "      case \"$ts\" in ''|*[!0-9]*) ts=0 ;; esac\n"
+                + "      now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "      if [ \"$cur\" = \"$TOKEN\" ]; then\n"
+                + "        now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "        if printf '%s\\n' \"$now\" > \"$LOCK/ts.tmp.$$\" 2>/dev/null; then\n"
+                + "          chmod 644 \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "          mv -f \"$LOCK/ts.tmp.$$\" \"$LOCK/ts\" 2>/dev/null || rm -f \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "        fi\n"
+                + "        RESULT=LOCKED_SAME\n"
+                + "      elif [ $((now - ts)) -lt 180 ]; then\n"
+                + "        RESULT=BUSY\n"
+                + "      else\n"
+                + "        rm -rf \"$LOCK\" 2>/dev/null || true\n"
+                + "        if mkdir \"$LOCK\" 2>/dev/null; then\n"
+                + "          chown 2000:2000 \"$LOCK\" 2>/dev/null || true\n"
+                + "          chmod 700 \"$LOCK\" 2>/dev/null || true\n"
+                + "          now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "          if printf '%s\\n' \"$TOKEN\" > \"$LOCK/token\" 2>/dev/null && printf '%s\\n' \"$now\" > \"$LOCK/ts.tmp.$$\" 2>/dev/null && mv -f \"$LOCK/ts.tmp.$$\" \"$LOCK/ts\" 2>/dev/null; then\n"
+                + "            chmod 644 \"$LOCK/token\" \"$LOCK/ts\" 2>/dev/null || true\n"
+                + "            RESULT=LOCKED_STALE\n"
+                + "          else\n"
+                + "            rm -f \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "            rm -rf \"$LOCK\" 2>/dev/null || true\n"
+                + "            RESULT=BUSY\n"
+                + "          fi\n"
+                + "        else\n"
+                + "          RESULT=BUSY\n"
+                + "        fi\n"
+                + "      fi\n"
+                + "    else\n"
+                + "      if mkdir \"$LOCK\" 2>/dev/null; then\n"
+                + "        chown 2000:2000 \"$LOCK\" 2>/dev/null || true\n"
+                + "        chmod 700 \"$LOCK\" 2>/dev/null || true\n"
+                + "        now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "        if printf '%s\\n' \"$TOKEN\" > \"$LOCK/token\" 2>/dev/null && printf '%s\\n' \"$now\" > \"$LOCK/ts.tmp.$$\" 2>/dev/null && mv -f \"$LOCK/ts.tmp.$$\" \"$LOCK/ts\" 2>/dev/null; then\n"
+                + "          chmod 644 \"$LOCK/token\" \"$LOCK/ts\" 2>/dev/null || true\n"
+                + "          RESULT=LOCKED\n"
+                + "        else\n"
+                + "          rm -f \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "          rm -rf \"$LOCK\" 2>/dev/null || true\n"
+                + "          RESULT=BUSY\n"
+                + "        fi\n"
+                + "      else\n"
+                + "        RESULT=BUSY\n"
+                + "      fi\n"
+                + "    fi\n"
+                + "    rmdir \"$GUARD\" 2>/dev/null || true\n"
+                + "    break\n"
+                + "  else\n"
+                + "    gts_raw=$(cat \"$GUARD/ts\" 2>/dev/null || true)\n"
+                + "    case \"$gts_raw\" in ''|*[!0-9]*) gts=0 ;; *) gts=$gts_raw ;; esac\n"
+                + "    gmtime=$(stat -c %Y \"$GUARD\" 2>/dev/null || echo 0)\n"
+                + "    case \"$gmtime\" in ''|*[!0-9]*) gmtime=0 ;; esac\n"
+                + "    [ \"$gts\" -gt 0 ] || gts=$gmtime\n"
+                + "    gtok=$(cat \"$GUARD/token\" 2>/dev/null || true)\n"
+                + "    gnow=$(date +%s 2>/dev/null || echo 0)\n"
+                + "    if [ \"$gts\" -gt 0 ] && [ $((gnow - gts)) -ge 30 ]; then\n"
+                + "      tomb=\"$GUARD.reap.$$\"\n"
+                + "      if mv \"$GUARD\" \"$tomb\" 2>/dev/null; then\n"
+                + "        moved_tok=$(cat \"$tomb/token\" 2>/dev/null || true)\n"
+                + "        moved_ts_raw=$(cat \"$tomb/ts\" 2>/dev/null || true)\n"
+                + "        moved_mtime=$(stat -c %Y \"$tomb\" 2>/dev/null || echo 0)\n"
+                + "        case \"$moved_mtime\" in ''|*[!0-9]*) moved_mtime=0 ;; esac\n"
+                + "        if [ \"$moved_tok\" = \"$gtok\" ] && [ \"$moved_ts_raw\" = \"$gts_raw\" ] && [ \"$moved_mtime\" = \"$gmtime\" ]; then\n"
+                + "          rm -rf \"$tomb\" 2>/dev/null || true\n"
+                + "        else\n"
+                + "          if [ ! -e \"$GUARD\" ]; then\n"
+                + "            mv \"$tomb\" \"$GUARD\" 2>/dev/null || rm -rf \"$tomb\" 2>/dev/null || true\n"
+                + "          else\n"
+                + "            rm -rf \"$tomb\" 2>/dev/null || true\n"
+                + "          fi\n"
+                + "        fi\n"
+                + "      fi\n"
+                + "    fi\n"
+                + "    sleep 1\n"
+                + "  fi\n"
+                + "done\n"
+                + "echo \"LOCK_RESULT=$RESULT\"";
+    }
+
+    static String lockTouchCommand(String token) {
+        return "if [ -d '" + LOCK_DIR + "' ] && [ \"$(cat '" + LOCK_DIR + "/token' 2>/dev/null)\" = '" + token + "' ]; then\n"
+                + "  ts=$(date +%s 2>/dev/null || echo 0)\n"
+                + "  if printf '%s\\n' \"$ts\" > '" + LOCK_DIR + "/ts.tmp.$$' 2>/dev/null; then\n"
+                + "    chmod 644 '" + LOCK_DIR + "/ts.tmp.$$' 2>/dev/null || true\n"
+                + "    if mv -f '" + LOCK_DIR + "/ts.tmp.$$' '" + LOCK_DIR + "/ts' 2>/dev/null; then\n"
+                + "      echo LOCK_TOUCHED\n"
+                + "    else\n"
+                + "      rm -f '" + LOCK_DIR + "/ts.tmp.$$' 2>/dev/null || true\n"
+                + "      echo LOCK_TOUCH_FAILED\n"
+                + "    fi\n"
+                + "  else\n"
+                + "    echo LOCK_TOUCH_FAILED\n"
+                + "  fi\n"
+                + "else\n"
+                + "  echo LOCK_NOT_OWNED\n"
+                + "fi";
+    }
+
+    static String lockReleaseCommand(String token) {
+        return "if [ -d '" + LOCK_DIR + "' ] && [ \"$(cat '" + LOCK_DIR + "/token' 2>/dev/null)\" = '" + token + "' ]; then "
+                + "rm -rf '" + LOCK_DIR + "' 2>/dev/null || true; echo LOCK_RELEASED; "
+                + "else echo LOCK_NOT_OWNED; fi";
+    }
+
+    static boolean acquireLockDirect(String token) throws Exception {
+        String out = sendRootCommand(lockAcquireCommand(token), 10000);
+        return out.contains("LOCK_RESULT=LOCKED");
+    }
+
+    static boolean acquireLockShell(String token) {
+        String out = execShell(lockAcquireCommand(token));
+        return out.contains("LOCK_RESULT=LOCKED");
+    }
+
+    static void touchLockDirect(String token) {
+        try {
+            sendRootCommand(lockTouchCommand(token), 5000);
+        } catch (Exception ignored) {
+        }
+    }
+
+    static void touchLockShell(String token) {
+        execShell(lockTouchCommand(token));
+    }
+
+    static void cleanupLockSilently(boolean directRoot, String token) {
+        if (token == null || token.isEmpty()) return;
+        try {
+            if (directRoot) {
+                sendRootCommand(lockReleaseCommand(token), 5000);
+            } else {
+                execShell(lockReleaseCommand(token));
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -343,7 +561,9 @@ final class RootBridge {
                 + "iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true; "
                 + "ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || "
                 + "ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true; "
-                + "echo HARDENED_OK";
+                + "if iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null "
+                + "&& ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null; "
+                + "then echo HARDENED_OK; else echo HARDENED_FAIL; fi";
     }
 
     static String snapshotVendingViaShell(boolean asRoot) {
@@ -369,22 +589,14 @@ final class RootBridge {
                 } else {
                     res = execShell(cmd).trim();
                 }
-                if (res.contains("CACHE_CURRENT (") || res.contains("SNAPSHOT_OK (")) {
-                    int l = res.lastIndexOf('(');
-                    int r = res.lastIndexOf(')');
-                    if (l >= 0 && r > l) {
-                        lastSnapshottedVersion = res.substring(l + 1, r);
-                    }
+                if (res.isEmpty()) {
+                    return "SNAPSHOT_ERR: empty output from vending snapshot";
                 }
-                return res.isEmpty() ? "NO_DATA_APP_UPDATE" : res;
+                return res;
             } catch (Exception e) {
                 return "SNAPSHOT_ERR: " + e.getMessage();
             }
         }
-    }
-
-    static String lastSnapshottedVersion() {
-        return lastSnapshottedVersion;
     }
 
     /**
@@ -415,7 +627,10 @@ final class RootBridge {
                 } else {
                     res = execShell(cmd).trim();
                 }
-                return res.isEmpty() ? "NO_ACCOUNT_DATA" : res;
+                if (res.isEmpty()) {
+                    return "SNAPSHOT_ERR: empty output from account snapshot";
+                }
+                return res;
             } catch (Exception e) {
                 return "SNAPSHOT_ERR: " + e.getMessage();
             }
@@ -434,22 +649,22 @@ final class RootBridge {
                 + "gms_ver=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                 + "vend_ver=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                 + "gms_uid=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); gms_uid=${gms_uid:-10223}\n"
-                + "play_uid=$(awk '/^com\\.android\\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null); play_uid=${play_uid:-10299}\n"
+                + "play_uid=$(awk '/^com\\.android\\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null); play_uid=${play_uid:-10306}\n"
                 + "wl=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys deviceidle whitelist 2>/dev/null | grep -E 'com\\.android\\.vending|com\\.google\\.android\\.gms')\n"
                 + "wl_ok=0; echo \"$wl\" | grep -q 'com\\.android\\.vending' && echo \"$wl\" | grep -q 'com\\.google\\.android\\.gms' && wl_ok=1\n"
                 + "export ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_TZDATA_ROOT=/apex/com.android.tzdata ANDROID_ASSETS=/system/app ANDROID_ROOT=/system ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_STORAGE=/storage\n"
                 + "_bcp=''; _dbcp=''\n"
-                + "for _p in $(pidof zygote64 2>/dev/null) $(pidof system_server 2>/dev/null) 1; do\n"
-                + "  [ -r \"/proc/$_p/environ\" ] || continue\n"
-                + "  [ -z \"$_bcp\" ] && _bcp=$(tr '\\0' '\\n' < \"/proc/$_p/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-)\n"
-                + "  [ -z \"$_dbcp\" ] && _dbcp=$(tr '\\0' '\\n' < \"/proc/$_p/environ\" 2>/dev/null | grep '^DEX2OATBOOTCLASSPATH=' | cut -d= -f2-)\n"
+                + "for zpid in $(pidof zygote64 2>/dev/null) $(pidof system_server 2>/dev/null) 1; do\n"
+                + "  [ -r \"/proc/$zpid/environ\" ] || continue\n"
+                + "  [ -z \"$_bcp\" ] && _bcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-)\n"
+                + "  [ -z \"$_dbcp\" ] && _dbcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^DEX2OATBOOTCLASSPATH=' | cut -d= -f2-)\n"
                 + "  [ -n \"$_bcp\" ] && [ -n \"$_dbcp\" ] && break\n"
                 + "done\n"
                 + "export BOOTCLASSPATH=\"${_bcp:-/apex/com.android.art/javalib/core-oj.jar:/system/framework/framework.jar}\"\n"
                 + "export DEX2OATBOOTCLASSPATH=\"${_dbcp:-/apex/com.android.art/javalib/core-oj.jar}\"\n"
                 + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null)\n"
-                + "gms_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=true\" && gms_res=1\n"
-                + "play_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=true\" && play_res=1\n"
+                + "gms_res=1; printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=false\" && gms_res=0\n"
+                + "play_res=1; printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=false\" && play_res=0\n"
                 + "gsf_state=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl check-gsf-state 2>/dev/null)\n"
                 + "aid=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^android_id=//p' | head -n 1)\n"
                 + "uncert=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status=//p' | head -n 1)\n"
@@ -467,7 +682,7 @@ final class RootBridge {
                 + "echo \"__KV__:accountPresent=$acnt_lines\"\n"
                 + "echo \"__KV__:accountReady=$account_ready\"\n"
                 + "uncert_exp=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status_expiration_time_ms=//p' | head -n 1)\n"
-                + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
+                + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); case \"$ts\" in ''|*[!0-9]*) ts=0 ;; esac; tok=$(cat '" + LOCK_DIR + "/token' 2>/dev/null || echo ''); now=$(date +%s); [ -n \"$tok\" ] && [ $((now - ts)) -lt " + LOCK_STALE_SECONDS + " ] && lock_act=1; fi\n"
                 + "echo \"__KV__:mounted=$mounted\"\n"
                 + "echo \"__KV__:gmsVersion=$gms_ver\"\n"
                 + "echo \"__KV__:vendingVersion=$vend_ver\"\n"
@@ -544,14 +759,6 @@ final class RootBridge {
     }
 
     /**
-     * M6: Best-effort lock cleanup — ignores sendRootCommand exceptions so lock
-     * is always removed even if the root channel is flaky.
-     */
-    static void cleanupLockSilently() {
-        try { sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000); } catch (Exception ignored) {}
-    }
-
-    /**
      * Executes an action directly over :34567 (without Shizuku).
      */
     static String runActionDirectRoot(String action, String apkPath, File payloadDir) throws Exception {
@@ -577,18 +784,25 @@ final class RootBridge {
             return "SNAPSHOT: " + snap + "\nACCOUNT_SNAPSHOT: " + acctSnap + "\n" + g;
         }
         if ("unblock_only".equals(action) || "rotate_grace".equals(action)) {
-            String lockRes = sendRootCommand(
-                    "if mkdir '" + LOCK_DIR + "' 2>/dev/null; then date +%s > '" + LOCK_DIR + "/ts'; echo LOCKED; "
-                            + "else ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); "
-                            + "if [ $((now - ts)) -gt 180 ]; then rm -rf '" + LOCK_DIR + "' && mkdir '" + LOCK_DIR + "' && date +%s > '" + LOCK_DIR + "/ts' && echo LOCKED; "
-                            + "else echo BUSY; fi; fi", 8000);
-            if (!lockRes.contains("LOCKED")) {
+            String token = newLockToken();
+            if (!acquireLockDirect(token)) {
                 return "BUSY: 已有恢复任务正在运行，请稍候";
             }
+            boolean keepLock = false;
             try {
                 sendRootCommand(sync + "; printf 'STATE=UNBLOCKING\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 10000);
                 String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
-                String unblockOut = sendRootCommand(force + "sh '" + TMP_DIR + "/unblock_gms.sh'", 120000);
+                String unblockOut;
+                try {
+                    unblockOut = sendRootCommand(
+                            "LOCK_TOKEN='" + token + "' " + force + "sh '" + TMP_DIR + "/unblock_gms.sh'",
+                            120000);
+                } catch (SocketTimeoutException timeout) {
+                    // The remote script may still be running. Keep the lease so another
+                    // recovery cannot start until the stale-lock takeover window passes.
+                    keepLock = true;
+                    throw timeout;
+                }
                 String permsOut = sendRootCommand(
                         "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
                                 + "/data/local/tmp/suid 2000 2000 /system/bin/sh '" + TMP_DIR + "/grant_perms_shell.sh'",
@@ -601,7 +815,9 @@ final class RootBridge {
                 String acctSnap = snapshotAccountViaShell(true);
                 return "UNBLOCK_OK\n" + unblockOut + permsOut + "\nACCOUNT_SNAPSHOT: " + acctSnap;
             } finally {
-                sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                if (!keepLock) {
+                    cleanupLockSilently(true, token);
+                }
             }
         }
         if ("restore_full".equals(action)) {
@@ -613,30 +829,27 @@ final class RootBridge {
             if (chk.contains("MOUNTED")) {
                 return "ALREADY_MOUNTED";
             }
-            String lockRes = sendRootCommand(
-                    "if mkdir '" + LOCK_DIR + "' 2>/dev/null; then date +%s > '" + LOCK_DIR + "/ts'; echo LOCKED; "
-                            + "else ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); "
-                            + "if [ $((now - ts)) -gt 180 ]; then rm -rf '" + LOCK_DIR + "' && mkdir '" + LOCK_DIR + "' && date +%s > '" + LOCK_DIR + "/ts' && echo LOCKED; "
-                            + "else echo BUSY; fi; fi", 8000);
-            if (!lockRes.contains("LOCKED")) {
+            String token = newLockToken();
+            if (!acquireLockDirect(token)) {
                 return "BUSY: 已有恢复任务正在运行，请稍候";
             }
+            boolean leaveLock = false;
             try {
                 sendRootCommand(sync, 10000);
                 String m = sendRootCommand(
                         "if [ ! -f '" + GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk' ]; then echo NO_GMS_SYS; exit 0; fi; "
                                 + "mount --bind '" + GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null; rc1=$?; "
                                 + "mount --bind '" + GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null; rc2=$?; "
-                                + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi; "
-                                + "mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
+                                + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=$rc1 rc2=$rc2; exit 0; fi; "
+                                + "[ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
+                                + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ] "
+                                + "&& mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                 if (m.contains("NO_GMS_SYS")) {
                     try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
-                    cleanupLockSilently();
                     return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
                 }
                 if (!m.contains("MOUNT_OK")) {
                     try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
-                    cleanupLockSilently();
                     return "ERR: 挂载失败: " + m;
                 }
                 // Restore GMS/GSF app data (dbs + prefs) from ACCOUNT_BACKUP after mount, before rescan.
@@ -657,15 +870,29 @@ final class RootBridge {
                         + "chcon -R u:object_r:privapp_data_file:s0:c512,c768 /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases 2>/dev/null; "
                         + "echo APP_DATA_RESTORED; else echo APP_DATA_SKIP_LOCKED_OR_NO_BACKUP; fi";
                 String appRestoreOut = sendRootCommand(appDataRestore, 30000);
-                sendRootCommand(
+                appendHistoryDirect("[RESTORE_FULL]", "appDataRestore=" + (appRestoreOut.trim().isEmpty() ? "(empty)" : appRestoreOut.trim()));
+                String launchOut = sendRootCommand(
                         "rm -f '" + POST_LOG + "'; "
-                                + "setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
+                                + "LOCK_HELD=1 LOCK_TOKEN='" + token + "' setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 & "
+                                + "echo POST_RESCAN_LAUNCHED",
                         10000);
-                return "RESCAN_STARTED" + (appRestoreOut.trim().isEmpty() ? "" : " | " + appRestoreOut.trim());
+                if (!launchOut.contains("POST_RESCAN_LAUNCHED")) {
+                    try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
+                    return "ERR: 重扫脚本启动未确认";
+                }
+                // post_rescan.sh now owns the token-matched lease and releases it on exit/failure.
+                leaveLock = true;
+                return "RESCAN_STARTED";
+            } catch (SocketTimeoutException timeout) {
+                leaveLock = true;
+                return "ERR: 挂载或重扫启动超时；锁保留到租约过期或远端任务自行清理: " + timeout.getMessage();
             } catch (Exception e) {
                 try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
-                cleanupLockSilently();
                 return "ERR: " + e.getMessage();
+            } finally {
+                if (!leaveLock) {
+                    cleanupLockSilently(true, token);
+                }
             }
         }
         return "ERR: Unknown action " + action;

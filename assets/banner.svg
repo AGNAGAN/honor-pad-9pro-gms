@@ -70,6 +70,6 @@
     <text x="547" y="23" text-anchor="middle" fill="#FCD34D">Systemless Bind-Mount</text>
 
     <rect x="666" y="0" width="186" height="36" rx="18" fill="#1E293B" stroke="#A78BFA" stroke-width="1.5"/>
-    <text x="759" y="23" text-anchor="middle" fill="#DDD6FE">Termux One-Tap</text>
+    <text x="759" y="23" text-anchor="middle" fill="#DDD6FE">ROD GMS Helper App</text>
   </g>
 </svg>
