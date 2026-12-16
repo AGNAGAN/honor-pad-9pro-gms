@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="HONOR Pad 9 Pro（柔光版） (ROD-W19) Native GMS Banner" width="100%"/>
+  <img src="assets/banner.svg" alt="HONOR Pad 9 Pro (ROD-W19) Native GMS Banner" width="100%"/>
 </p>
 
 <p align="center">
@@ -13,7 +13,7 @@
 
 # 荣耀平板 9 Pro（柔光版，ROD-W19）原生 GMS 与 Google Play 安装恢复指南
 
-一套面向 **荣耀平板 9 Pro（柔光版）（型号 `ROD-W19`，国行 MagicOS 8 / Android 14，未解锁 Bootloader）** 的 **原生 Google 移动服务（GMS）与 Google Play 商店** 完整复现方案与独立管理 App —— **直接在系统内原生运行**，无需 GBox / GSpace 等任何虚拟机或容器套壳。
+一套面向 **荣耀平板 9 Pro（柔光版，型号 `ROD-W19`，国行 MagicOS 8 / Android 14，未解锁 Bootloader）** 的 **原生 Google 移动服务（GMS）与 Google Play 商店** 完整复现方案与独立管理 App —— **直接在系统内原生运行**，无需 GBox / GSpace 等任何虚拟机或容器套壳。
 
 > [!WARNING]
 > **使用前必读**：
@@ -60,7 +60,7 @@
 > 如果直接下载 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) 里的预编译产物，可跳过此项。
 
 - **交叉编译器**：`aarch64-linux-gnu-gcc`（静态编译 `tools/suid.c`）
-- **Java & Dex 工具**：OpenJDK 17+（`tools/build.sh` 支持优先使用 `smali.jar`，缺失时自动回退至 `javac` + Android SDK `d8` 编译 `HonorNetworkControl.java`）
+- **Java & Dex 工具**：OpenJDK 17+（`tools/build.sh` 优先用 `javac` + Android SDK `d8` 从 `HonorNetworkControl.java` 编译；仓库内 `.smali` 为旧版快照，仅在无 SDK 时作回退）
 - **Android SDK 34**：`platforms;android-34`、`build-tools;34.0.0`（`aapt2` / `aidl` / `d8` / `zipalign` / `apksigner`）、`adb`
 - **Gradle 无依赖构建**：`app/build.sh` 会自动从 Maven Central 拉取 `dev.rikka.shizuku:{aidl,shared,api,provider}:13.1.5` 并编译签名 `RODGmsHelper.apk`
 
@@ -70,7 +70,7 @@
 
 | 项目 | 实测信息 |
 | --- | --- |
-| 设备型号 | HONOR Pad 9 Pro（柔光版） / 荣耀平板 9 Pro（柔光版）（`ROD-W19`） |
+| 设备型号 | HONOR Pad 9 Pro（柔光版） / 荣耀平板 9 Pro（柔光版，`ROD-W19`） |
 | 处理器 | 联发科天玑 8100（`MT6895`） |
 | 系统版本 | MagicOS `8.1.0.230`（Android 14 / SDK 34） |
 | 内核版本 | `5.10.66-android12-9-ge639f4185278`（`#1 SMP PREEMPT Wed Oct 29 10:08:49 UTC 2025`） |
@@ -138,7 +138,7 @@
 ├── tools/
 │   ├── suid.c                       # 静态 ARM64 uid/gid 降权包装器（供 uid 1000 / 2000 调用）
 │   ├── HonorNetworkControl.java     # HAware Binder 控制逻辑可读 Java 参考源码
-│   ├── HonorNetworkControl.smali    # 可直接用 smali.jar 汇编的 Smali 源码（免完整 SDK）
+│   ├── HonorNetworkControl.smali    # 旧版 Smali 快照（仅作无 SDK 时的回退；以 .java 为准）
 │   └── build.sh                     # 编译 dist/suid 与 dist/network-control.dex
 └── scripts/
     ├── device/                      # 同步至设备 /data/local/tmp/ 执行的核心脚本
@@ -163,7 +163,7 @@
 3. 按照 [完整复现指南 (`docs/REPRODUCE.md`)](docs/REPRODUCE.md) 准备好 `/data/local/tmp/gms_sys/`，安装 `RODGmsHelper.apk` 并完成首次账号登录。
 
 ### 以后每次重启平板后的操作（1 分钟搞定）
-重启后已登录的 Google 账号、已装应用、Play 商店离线更新缓存与省电白名单**全部保留在 `/data` 中**：
+重启后系统会剪枝清除 Google 组件的应用数据与账号条目（挂载未恢复时 PMS 视其为已卸载，`/data/user/0/...` 与 accounts 数据库被清）；`ROD GMS 助手` 会从离线快照（`account_backup` / `checkin_backup` / `vending_update`）自动还原登录态、GSF ID 与 Play 分包，省电白名单持久保留在 `/data` 中：
 1. 打开 **Shizuku**，通过无线调试点一下 **「启动」**。
 2. 打开桌面的 **ROD GMS 助手**，点击 **「一键恢复 Google 服务」**：
    - 期间屏幕会短暂黑屏重载桌面 **1 次**（约 45~60 秒）；
