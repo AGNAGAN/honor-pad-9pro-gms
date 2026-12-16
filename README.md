@@ -27,7 +27,7 @@
 
 | 你想做什么 | 推荐入口 |
 | --- | --- |
-| 直接下载现成 APK 与辅助工具 | [GitHub Releases (`RODGmsHelper.apk`)](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) |
+| 直接下载现成 APK 与辅助工具 | [GitHub Releases (`RODGmsHelper.apk`)](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases/tag/v1.0.0) |
 | 从零在同型号平板上复现部署 | [详细复现步骤 (`docs/REPRODUCE.md`)](docs/REPRODUCE.md) |
 | 了解 MagicOS 8 阻断与绕过原理 | [技术深度解析 (`docs/TECHNICAL_NOTES.md`)](docs/TECHNICAL_NOTES.md) |
 | 让 AI Agent 自动协助复现/排错 | [Agent 规范与验收清单 (`AGENTS.md`)](AGENTS.md) |
@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | **Shizuku** | 通过系统「无线调试」提供持久的 `uid=2000 (shell)` 执行通道 | [`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) | **必需** |
 | **GhostLock (`gl_sdy`)** | 利用 `CVE-2026-43499` 获取临时 `uid=0 (root)`（监听 `127.0.0.1:34567`） | [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) | **必需** |
-| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与全部恢复脚本）：冷启动经 Shizuku 原生 Binder 通信，提权 `:34567` 就绪后可**直接走本地 Root 通道，不再依赖 Shizuku 或 Termux**；支持防重复锁、一键提权挂载、Play 分包与 GSF ID 离线备份恢复、HAware 放行与 Checkin 自检 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) | **推荐** |
+| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与全部恢复脚本）：冷启动经 Shizuku 原生 Binder 通信，提权 `:34567` 就绪后可**直接走本地 Root 通道，不再依赖 Shizuku 或 Termux**；支持防重复锁、一键提权挂载、Play 分包与 GSF ID 离线备份恢复、HAware 放行与 Checkin 自检 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases/tag/v1.0.0) | **推荐** |
 | **Termux** + **Termux:Widget** | 可选命令行/桌面小组件替代方案（配合 Shizuku 导出的 `rish`） | [`termux/termux-app`](https://github.com/termux/termux-app) / [`termux/termux-widget`](https://github.com/termux/termux-widget) | 可选（与 App 二选一，勿同时开自启抢跑） |
 
 ### 2. Google 原生组件（需自行准备官方原版）
@@ -57,7 +57,7 @@
 
 ### 3. 自行从源码编译所需环境（Linux / WSL 主机）
 
-> 如果直接下载 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) 里的预编译产物，可跳过此项。
+> 如果直接下载 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases/tag/v1.0.0) 里的预编译产物，可跳过此项。
 
 - **交叉编译器**：`aarch64-linux-gnu-gcc`（静态编译 `tools/suid.c`）
 - **Java & Dex 工具**：OpenJDK 17+（`tools/build.sh` 优先用 `javac` + Android SDK `d8` 从 `HonorNetworkControl.java` 编译；仓库内 `.smali` 为旧版快照，仅在无 SDK 时作回退）
@@ -153,7 +153,7 @@
 ## 快速开始与日常使用
 
 ### 首次编译与部署
-1. 在 Linux / WSL 上编译辅助工具与管理 App（或直接前往 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) 下载 `RODGmsHelper.apk`）：
+1. 在 Linux / WSL 上编译辅助工具与管理 App（或直接前往 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases/tag/v1.0.0) 下载 `RODGmsHelper.apk`）：
    ```bash
    ./tools/build.sh
    ./app/build.sh
