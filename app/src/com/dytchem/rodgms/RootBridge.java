@@ -39,7 +39,7 @@ final class RootBridge {
     static final String GL_BIN = TMP_DIR + "/gl_sdy";
     static final int GL_PORT = 34567;
 
-    static final String EXPECTED_MODEL = "ROD-W09";
+    static final String EXPECTED_MODEL = "ROD-W19";
     static final String EXPECTED_SDK = "34";
     static final String EXPECTED_KERNEL = "5.10.66-android12-9-ge639f4185278";
 
@@ -307,7 +307,7 @@ final class RootBridge {
     }
 
     static boolean isCompatDevice(String model, String sdk, String kernel) {
-        return (EXPECTED_MODEL.equals(model) || "ROD-W19".equals(model))
+        return EXPECTED_MODEL.equals(model)
                 && EXPECTED_SDK.equals(sdk)
                 && EXPECTED_KERNEL.equals(kernel);
     }

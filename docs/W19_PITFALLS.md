@@ -1,4 +1,4 @@
-# ROD-W19 适配踩坑点与解决方案（honor-pad-v8pro-gms）
+# ROD-W19 适配踩坑点与解决方案（honor-pad-9pro-gms）
 
 - 日期：2026-12-16
 - 设备：HONOR ROD-W19（MagicOS 8.1.0.230，Android 14 SDK 34，内核 `5.10.66-android12-9-ge639f4185278` 与项目 target 表逐字符匹配）

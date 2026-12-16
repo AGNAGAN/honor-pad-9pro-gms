@@ -1,6 +1,6 @@
-# Step-by-Step Reproduction Guide (`ROD-W09`)
+# Step-by-Step Reproduction Guide (`ROD-W19`)
 
-This guide walks through setting up native GMS and Google Play Store from scratch on a **HONOR Pad V8 Pro (`ROD-W09`)** running MagicOS 8 (Android 14 SDK 34) with kernel `5.10.66-android12-9-ge639f4185278`.
+This guide walks through setting up native GMS and Google Play Store from scratch on a **HONOR Pad 9 Pro（柔光版） (`ROD-W19`)** running MagicOS 8 (Android 14 SDK 34) with kernel `5.10.66-android12-9-ge639f4185278`.
 
 ---
 

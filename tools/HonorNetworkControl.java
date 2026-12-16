@@ -8,7 +8,7 @@ import android.os.Process;
  * HAware / pgNetFilter UID network control helper for HONOR MagicOS 8 (Android 14 SDK34).
  *
  * Adapted from smr518/honor-v8-gms (Apache-2.0), generalized for dynamic GMS/Play UIDs
- * and verified against ROD-W09 services-magic.jar:
+ * and verified against ROD-W19 services-magic.jar:
  *   - netpolicy (1003): isRestrictedByHaware(int uid, int pid)
  *   - netpolicy (1004): getActiveNetworkForUid(int uid)
  *   - netpolicy (1002): setHawareRule(int cmd, int[] uids, int[] values) [requires uid=1000]

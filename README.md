@@ -1,19 +1,19 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="HONOR Pad V8 Pro (ROD-W09) Native GMS Banner" width="100%"/>
+  <img src="assets/banner.svg" alt="HONOR Pad 9 Pro（柔光版） (ROD-W19) Native GMS Banner" width="100%"/>
 </p>
 
 <p align="center">
-  <img src="assets/logo.svg" alt="ROD-W09 GMS Logo" width="84" align="middle"/>
+  <img src="assets/logo.svg" alt="ROD-W19 GMS Logo" width="84" align="middle"/>
   &nbsp;&nbsp;
-  <img src="https://img.shields.io/badge/Device-HONOR%20Pad%20V8%20Pro%20(ROD--W09)-0F172A?style=for-the-badge&logo=android&logoColor=34D399" alt="Device ROD-W09"/>
+  <img src="https://img.shields.io/badge/Device-HONOR%20Pad%209%20Pro%20(ROD--W19)-0F172A?style=for-the-badge&logo=android&logoColor=34D399" alt="Device ROD-W19"/>
   <img src="https://img.shields.io/badge/OS-MagicOS%208%20%2F%20Android%2014-1E293B?style=for-the-badge&logo=googleplay&logoColor=60A5FA" alt="MagicOS 8 Android 14"/>
   <img src="https://img.shields.io/badge/Kernel-5.10.66--ge639f4185278-111827?style=for-the-badge&logo=linux&logoColor=FBBF24" alt="Kernel 5.10.66"/>
   <img src="https://img.shields.io/badge/License-Apache--2.0-065F46?style=for-the-badge" alt="Apache-2.0 License"/>
 </p>
 
-# 荣耀平板 V8 Pro (`ROD-W09`) 原生 GMS 与 Google Play 安装恢复指南
+# 荣耀平板 9 Pro（柔光版，ROD-W19）原生 GMS 与 Google Play 安装恢复指南
 
-一套面向 **荣耀平板 V8 Pro（型号 `ROD-W09`，国行 MagicOS 8 / Android 14，未解锁 Bootloader）** 的 **原生 Google 移动服务（GMS）与 Google Play 商店** 完整复现方案与独立管理 App —— **直接在系统内原生运行**，无需 GBox / GSpace 等任何虚拟机或容器套壳。
+一套面向 **荣耀平板 9 Pro（柔光版）（型号 `ROD-W19`，国行 MagicOS 8 / Android 14，未解锁 Bootloader）** 的 **原生 Google 移动服务（GMS）与 Google Play 商店** 完整复现方案与独立管理 App —— **直接在系统内原生运行**，无需 GBox / GSpace 等任何虚拟机或容器套壳。
 
 > [!WARNING]
 > **使用前必读**：
@@ -27,7 +27,7 @@
 
 | 你想做什么 | 推荐入口 |
 | --- | --- |
-| 直接下载现成 APK 与辅助工具 | [GitHub Releases (`RODGmsHelper.apk`)](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) |
+| 直接下载现成 APK 与辅助工具 | [GitHub Releases (`RODGmsHelper.apk`)](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) |
 | 从零在同型号平板上复现部署 | [详细复现步骤 (`docs/REPRODUCE.md`)](docs/REPRODUCE.md) |
 | 了解 MagicOS 8 阻断与绕过原理 | [技术深度解析 (`docs/TECHNICAL_NOTES.md`)](docs/TECHNICAL_NOTES.md) |
 | 让 AI Agent 自动协助复现/排错 | [Agent 规范与验收清单 (`AGENTS.md`)](AGENTS.md) |
@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | **Shizuku** | 通过系统「无线调试」提供持久的 `uid=2000 (shell)` 执行通道 | [`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) | **必需** |
 | **GhostLock (`gl_sdy`)** | 利用 `CVE-2026-43499` 获取临时 `uid=0 (root)`（监听 `127.0.0.1:34567`） | [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) | **必需** |
-| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与全部恢复脚本）：冷启动经 Shizuku 原生 Binder 通信，提权 `:34567` 就绪后可**直接走本地 Root 通道，不再依赖 Shizuku 或 Termux**；支持防重复锁、一键提权挂载、Play 分包与 GSF ID 离线备份恢复、HAware 放行与 Checkin 自检 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) | **推荐** |
+| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与全部恢复脚本）：冷启动经 Shizuku 原生 Binder 通信，提权 `:34567` 就绪后可**直接走本地 Root 通道，不再依赖 Shizuku 或 Termux**；支持防重复锁、一键提权挂载、Play 分包与 GSF ID 离线备份恢复、HAware 放行与 Checkin 自检 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) | **推荐** |
 | **Termux** + **Termux:Widget** | 可选命令行/桌面小组件替代方案（配合 Shizuku 导出的 `rish`） | [`termux/termux-app`](https://github.com/termux/termux-app) / [`termux/termux-widget`](https://github.com/termux/termux-widget) | 可选（与 App 二选一，勿同时开自启抢跑） |
 
 ### 2. Google 原生组件（需自行准备官方原版）
@@ -57,7 +57,7 @@
 
 ### 3. 自行从源码编译所需环境（Linux / WSL 主机）
 
-> 如果直接下载 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) 里的预编译产物，可跳过此项。
+> 如果直接下载 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) 里的预编译产物，可跳过此项。
 
 - **交叉编译器**：`aarch64-linux-gnu-gcc`（静态编译 `tools/suid.c`）
 - **Java & Dex 工具**：OpenJDK 17+（`tools/build.sh` 支持优先使用 `smali.jar`，缺失时自动回退至 `javac` + Android SDK `d8` 编译 `HonorNetworkControl.java`）
@@ -70,19 +70,19 @@
 
 | 项目 | 实测信息 |
 | --- | --- |
-| 设备型号 | HONOR Pad V8 Pro / 荣耀平板 V8 Pro（`ROD-W09`） |
+| 设备型号 | HONOR Pad 9 Pro（柔光版） / 荣耀平板 9 Pro（柔光版）（`ROD-W19`） |
 | 处理器 | 联发科天玑 8100（`MT6895`） |
-| 系统版本 | MagicOS `8.0.0.188`（Android 14 / SDK 34） |
+| 系统版本 | MagicOS `8.1.0.230`（Android 14 / SDK 34） |
 | 内核版本 | `5.10.66-android12-9-ge639f4185278`（`#1 SMP PREEMPT Wed Oct 29 10:08:49 UTC 2025`） |
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/screenshots/play-store-home.png" alt="Native Google Play Store Home on ROD-W09" width="380"/><br/>
+      <img src="assets/screenshots/play-store-home.png" alt="Native Google Play Store Home on ROD-W19" width="380"/><br/>
       <sub><b>Google Play 商店首页</b> — 原生账号登录成功，首页加载流畅（头像已打码，<code>54.7.11-34</code>）</sub>
     </td>
     <td align="center" width="50%">
-      <img src="assets/screenshots/play-store-install.png" alt="Google Play App Listing on ROD-W09" width="380"/><br/>
+      <img src="assets/screenshots/play-store-install.png" alt="Google Play App Listing on ROD-W19" width="380"/><br/>
       <sub><b>应用详情与直接安装</b> — 原生商店直接安装应用，无任何虚拟机/容器套壳</sub>
     </td>
   </tr>
@@ -109,7 +109,7 @@
 ## 整体恢复架构图
 
 <p align="center">
-  <img src="assets/architecture.svg" alt="ROD-W09 Native GMS Recovery Architecture" width="100%"/>
+  <img src="assets/architecture.svg" alt="ROD-W19 Native GMS Recovery Architecture" width="100%"/>
 </p>
 
 ---
@@ -153,7 +153,7 @@
 ## 快速开始与日常使用
 
 ### 首次编译与部署
-1. 在 Linux / WSL 上编译辅助工具与管理 App（或直接前往 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) 下载 `RODGmsHelper.apk`）：
+1. 在 Linux / WSL 上编译辅助工具与管理 App（或直接前往 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases) 下载 `RODGmsHelper.apk`）：
    ```bash
    ./tools/build.sh
    ./app/build.sh
@@ -182,7 +182,7 @@
 
 ## 致谢与上游项目引用
 
-- **临时内核提权 (`CVE-2026-43499`)**：[`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) —— 提供面向 `ROD-W09` 同构内核的 `mtk-SDY-AN00_8.0.0.220` 偏移表与 `SLIDE_MCAST_SHIFT=15 / SLIDE_MCAST_OPT=44` 参数。
+- **临时内核提权 (`CVE-2026-43499`)**：[`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) —— 提供面向 `ROD-W19` 同构内核的 `mtk-SDY-AN00_8.0.0.220` 偏移表与 `SLIDE_MCAST_SHIFT=15 / SLIDE_MCAST_OPT=44` 参数。
 - **MagicOS HAware 断网解除方法**：[`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms) —— 首发逆向出 MagicOS `netpolicy` (`1002`/`1003`/`1004`) 与 `network_management` (`1111`) 单 UID 放行接口。
 - **无 Root 系统命令通道**：[`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) —— 提供稳定的 Android `uid=2000` Binder API 与 `UserService` 机制。
 - **Termux 终端生态**：[`termux/termux-app`](https://github.com/termux/termux-app) / [`termux/termux-widget`](https://github.com/termux/termux-widget) —— 作为可选 CLI/小组件备用方案的底层支撑。
