@@ -1,8 +1,8 @@
 # 全仓代码审查与合并复核报告（honor-pad-9pro-gms）
 
-- 日期：2026-12-16（同日更新：补充真机实测结论）
+- 日期：2026-12-16（同日更新：补充真机实测结论；深夜更新：合并后复核新增发现，见第八节）
 - 合并基线：本地 `main` = `bfe53a4`（`fix: fourth rework round ...`），合并上游 `upstream/main` = `c7a19ec`（包含上游 `v1.2.5` / `v1.2.6` 变更），合并提交 `5f8816e`；真机实测阶段另有两个修复提交 `3d64e09`（锁 guard 残留）与 `6e1505f`（挂载判定改用 mountinfo）。
-- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）；未推送远端。真机实测阶段共三个修复提交：`3d64e09`（锁 guard 残留）、`6e1505f`（挂载判定改用 mountinfo）、`d33a416`（root-off 惰性卸载兜底）。
+- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）。真机实测阶段共三个修复提交：`3d64e09`（锁 guard 残留）、`6e1505f`（挂载判定改用 mountinfo）、`d33a416`（root-off 惰性卸载兜底）。当前本地 HEAD = `10c06f7`（含文档提交），**领先远端 `origin/main`（`bfe53a4`）8 个提交，尚未推送**。
 
 > [!IMPORTANT]
 > **验证边界（如实声明）**
@@ -114,8 +114,8 @@
    - 修复后：acquire→release→立即再 acquire 478ms 成功（原 5.8s BUSY），连续 3 次循环无残留。
 2. **`grant_perms_shell.sh`**：`SHELL_GRANT_DONE`；白名单 vending/gms/gsf/rodgms 四包；vending `INSTALL_PACKAGES`/`MANAGE_USERS`/`FOREGROUND_SERVICE_SYSTEM_EXEMPTED` granted=true。
 3. **`:34567` 防火墙**：IPv4 与 IPv6 `DROP ! -i lo --dport 34567` 规则均在（`-C` 命中），`gl_sdy` 存活，SELinux Permissive。
-4. **`gsf_rotate.sh FORCE_ROTATE=1`（独立运行）**：`GSF_ROTATE_OK old=3602119736007103422 new=3921563726544560974`；`checkin_backup` 事务更新（0600 三文件）；无 `rotation_prev` 残留；`accounts_ce.db` 完好；轮换后 Play 正常加载（无 BAD_AUTHENTICATION）。
-5. **冷启动恢复链路（含 App UI 驱动全链路，22:42 实测）**：重启后 Enforcing、无 gl_sdy、GMS 未挂载；App 冷启动经 **Shizuku 通道**（`ch=shizuku`，ShellWorker uid=2000 连接成功）读取状态并自动触发 `restore_full`（`[SHIZUKU_ACTION] restore_full`）；提权成功（exploit chain complete）；bind 挂载生效且修复后 mountinfo 判定通过；状态机 EXPLOIT→RESCANNING→UNBLOCKING→**DONE**；`post_rescan.sh` 全链路（checkin 验证 `android_id=3579017303997744348`、`UNBLOCK_VERIFIED_OK`、宽限至 12-17 23:39、`PORT_34567_LOOPBACK_ONLY`、SELinux Permissive、`unblock_ok=1`）；App 终态显示「已系统级挂载 / 认证宽限有效 / 账号已备份 / Play 55.0.19-34 白名单就绪」。
+4. **`gsf_rotate.sh FORCE_ROTATE=1`（独立运行）**：`GSF_ROTATE_OK old=3602…3422 new=3921…0974`（脱敏）；`checkin_backup` 事务更新（0600 三文件）；无 `rotation_prev` 残留；`accounts_ce.db` 完好；轮换后 Play 正常加载（无 BAD_AUTHENTICATION）。
+5. **冷启动恢复链路（含 App UI 驱动全链路，22:42 实测）**：重启后 Enforcing、无 gl_sdy、GMS 未挂载；App 冷启动经 **Shizuku 通道**（`ch=shizuku`，ShellWorker uid=2000 连接成功）读取状态并自动触发 `restore_full`（`[SHIZUKU_ACTION] restore_full`）；提权成功（exploit chain complete）；bind 挂载生效且修复后 mountinfo 判定通过；状态机 EXPLOIT→RESCANNING→UNBLOCKING→**DONE**；`post_rescan.sh` 全链路（checkin 验证 `android_id=3579…4348`（脱敏）、`UNBLOCK_VERIFIED_OK`、宽限至 12-17 23:39、`PORT_34567_LOOPBACK_ONLY`、SELinux Permissive、`unblock_ok=1`）；App 终态显示「已系统级挂载 / 认证宽限有效 / 账号已备份 / Play 55.0.19-34 白名单就绪」。
 6. **Play 认证**：`BAD_AUTHENTICATION`（`Long live credential not available`）根因定位为放行后 GMS 凭据重建窗口内的瞬态（`GoogleAccountDataStore.pb` 31B→278B 含加密凭据、`IntermediateTokenStore.pb` 10B→8KB 多 scope token 均在 22:12 重建），随后自愈；账号设置页与 Play 主页（个性化推荐）均正常。**非代码缺陷**。
 7. **`persist.log.tag`**：实测期间发现为 `M`（历史调试残留），已按不变量恢复为 `S`。
 
@@ -152,8 +152,60 @@
 6. 从外部主机对 `:34567` 的 IPv4/IPv6 实际阻断（仅验证了规则存在与 loopback 可达）。
 7. 可重复构建：构建依赖本机 keystore 与离线补位流程，未在干净环境声明可重复构建。
 
-## 七、结论
+## 七、合并后复核（2026-12-16 深夜，HEAD = `10c06f7`，静态审查）
+
+> 审计方法：双 subagent 分层审查（Java 层 / shell 脚本层）+ 主会话直接通读全部关键文件交叉验证；adb 不可用，全部结论基于源码实证（行号已逐条核对）。
+
+### 1. 新发现汇总
+
+| # | 严重度 | 发现 | 状态 |
+|---|---|---|---|
+| N1 | **高** | `root-on.sh:136` 成功路径仍以 `rmdir` 清理非空 guard——`3d64e09` 修复遗漏的第三处实现（同协议的 post_rescan.sh:149 与 RootBridge.java:456 均已改 `rm -rf`） | **待修**（1 行） |
+| N2 | **高（流程）** | 合并 + 3 个真机修复 + 文档共 8 个提交仅存本地，远端 `origin/main` 停在 `bfe53a4` | **待推送**（需确认） |
+| N3 | **高（产物）** | `dist/RODGmsHelper.apk` 陈旧（22:31 构建，早于 `6e1505f` 22:39）：dex 仍含旧 `pm list packages -s` 挂载判定（4 处），与 HEAD 不符；根因为宿主机缺 `zip`，`app/build.sh:89` 打包步骤必失败 | **已重建**（598KB；dex 旧判定=0、mountinfo=6、脚本全 MATCH；build.sh 的 zip 回退仍建议补） |
+| N4 | **中（隐私）** | 本报告第四节曾含完整 android_id（`3579…4348` 等两处），违反脱敏要求 | **已脱敏** |
+| N5 | **中** | H4 `rc!=0` 直接抛异常 → `unblock_gms.sh` 校验失败（`exit 1`）时携带 `UNBLOCK_VERIFY_FAILED` 详情的输出被丢弃：ShellWorker 的 `STATE=FAILED` 优雅分支不可达（外层 catch 只返回 ERR 不写状态）；RootBridge 直连版外层 catch 虽写状态但结构化分支同样不可达 | **待修**（两处调用方包 catch IOException） |
+| N6 | **中** | 直连通道 unblock 无锁心跳：`touchLockDirect` 定义后从未被调用；脚本退出后 grant_perms（20s）+ 账号快照（40s）无续约，慢设备上总租龄可超 180s 陈旧窗口 → 陈旧接管 → 双 token 并发 | **待修**（daemon 心跳线程） |
+| N7-N17 | 低 | 见下表 | 待批量处理 |
+
+### 2. LOW 发现明细（均源码核实）
+
+| 文件:行 | 问题 | 建议 |
+|---|---|---|
+| `unblock_gms.sh:27-39` + `root-on.sh:309-316` | 调用方心跳子 shell 在持有者被信号杀死后成孤儿，永久刷新 ts → 锁死 | wall-clock 自限（如 600s） |
+| `post_rescan.sh:62-65` | `set_state` 非原子直写，被杀留截断 STATE（与 NET_STATE 的 tmp+mv 不一致） | tmp→chmod→mv |
+| `gsf_rotate.sh:83-84` | `restore_one` 吞 chown/chcon 失败，回滚报成功但文件可能不可用 | 与 cp 失败同等对待 |
+| `post_rescan.sh:376` | `pm install-commit` 结果被 `\|\| true` 吞，vending 半安装无感知 | 检查 commit 返回码 |
+| `gsf_rotate.sh:207` | re-clear HAware 的 UIDS 漏 GSF_UID（与 `unblock_gms.sh:66-68` 不一致） | 条件追加 |
+| `RootBridge.java:608-609` | `snapshotAccountViaShell` 以 root 内核域跑 `am force-stop`，未写 `u:r:shell:s0`（不变量 6） | 前置 attr 写入 |
+| `ShellWorker.java:152-167` | Shizuku 通道 app_process 无 BOOTCLASSPATH 提取/兜底（合并前既存） | 照抄 RootBridge 提取逻辑 |
+| `ShellWorker.java:204-208` | getStatusJson 内嵌 vending 快照可阻塞刷新 30s，失败无退避 | 短路/移出 |
+| `ShellWorker.java:384-386`、`RootBridge.java:884-886` | 超时 catch 不写 STATE=FAILED，与其他失败分支不一致 | 补写 |
+| `MainActivity.java:1265-1269,515` | 渠道标签误判（Shizuku 通道误显"Root 直连"）；chip 硬编码 "SDK 34" | cosmetic 修正 |
+
+### 3. 本轮复核确认闭环的区域（源码实证）
+
+- **安全不变量 1-10 全部满足**：无 `kill -9 gl_sdy`；挂载期间无 `setenforce 1`（root-off mountinfo 双确认后才行）；SELinux 未知拒绝提权；rish 全部 stdout marker；直连通道双 BOOTCLASSPATH 提取；机型门 ROD-W19/SDK34/内核串完整；cgroup 脱离；白名单；官方 Play 红线。
+- **锁协议四入口统一**（guard 序列化 + token 归属 + 180s/30s + 15s 心跳 + 释放校验 + handoff/keep 交互正确；唯一分歧即 N1）。
+- **H4 核心语义正确**（真子 shell + rc marker + 无 marker 抛异常），仅 unblock 消费方式需适配（N5）。
+- **gsf_rotate 全事务化**（manifest + cmp + `.old` 回滚）、**UNBLOCK_VERIFIED_OK 纳入 rotate/backup 失败判据**、**mountinfo 判定六处统一**、**POSIX sh 兼容**、**rm -rf 无空变量风险**（逐行核对）。
+- **合并未引入安全回归**：上游大改（+1756/-1113）的锁/备份/宽限逻辑与本地返工修复语义一致，无冲突残留。
+
+### 4. 修复计划（按优先级）
+
+1. N1：`root-on.sh:136` `rmdir`→`rm -rf`（1 行，与 3d64e09 对齐）
+2. N5：两处 unblock 调用方包 `catch (IOException)`，失败详情并入 unblockOut 走 contains 分支
+3. N6：RootBridge unblock 分支加 daemon 心跳线程（复用 ShellWorker 模式）
+4. N2：推送 8 个提交（需确认）
+5. N3 遗留：`app/build.sh` 加 zip 缺失时 python zipfile 回退
+6. LOW 批量（N7-N17）
+7. 重建 APK + 编译验证 + 同步 SRC 工作仓库
+
+---
+
+## 八、结论
 
 - 上游 `v1.2.5`/`v1.2.6` 的变更已按冲突逐项整合，本地 ROD-W19 适配与有效返工修复保留；合并后真机实测**发现并修复了两个真实缺陷**（锁 guard 残留、挂载判定误报），均已提交（`3d64e09`、`6e1505f`）并在设备上复测通过。
+- **合并后复核（第七节）新增 3 高 + 3 中 + 11 低发现**：其中 N1（root-on.sh guard 残留，`3d64e09` 遗漏的第三处实现）、N5（H4 unblock 调用方适配缺口）、N6（直连通道锁心跳缺失）为待修代码项；N2（8 个提交未推送）、N3（APK 陈旧已重建）为流程/产物项；N4（android_id 脱敏）已修正。修复计划见第七节第 4 小节。
 - 真机已验证：冷启动 Shizuku 状态通道、App UI 驱动的完整冷启动恢复（Shizuku ShellWorker `restore_full` 全链路）、提权、挂载、重扫全链路、放行/Checkin/宽限、防火墙、白名单/权限、GSF 轮换事务、锁协议语义、Play 认证、`root-off --full` 卸载语义。
 - 剩余未验证项见第六节（失败路径注入、ShellWorker 另两个动作、Termux 入口、锁并发、外部 `:34567` 阻断、可重复构建）；后续如需宣称「全部真机通过」，需补齐该清单。
