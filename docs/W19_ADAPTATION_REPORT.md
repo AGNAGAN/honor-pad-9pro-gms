@@ -1,4 +1,4 @@
-# ROD-W19 适配报告（honor-pad-v8pro-gms）
+# ROD-W19 适配报告（honor-pad-9pro-gms）
 
 - 日期：2026-12-16（适配完成，终验核销）
 - 设备：HONOR ROD-W19（MagicOS 8.1.0.230，Android 14 SDK 34，内核 `5.10.66-android12-9-ge639f4185278` 与项目 target 表逐字符匹配，BL locked green）
@@ -8,7 +8,7 @@
 
 ## 一、总体结论
 
-**honor-pad-v8pro-gms 在 ROD-W19 上完成适配，全链路闭合。** GhostLock 提权链在内核层完全适配（逐字符命中）；不适配点全部在上层（应用配置、部署产物、恢复流程、UI 层），共 12 个坑（详见 `W19_PITFALLS.md`），全部实测闭合。
+**honor-pad-9pro-gms 在 ROD-W19 上完成适配，全链路闭合。** GhostLock 提权链在内核层完全适配（逐字符命中）；不适配点全部在上层（应用配置、部署产物、恢复流程、UI 层），共 12 个坑（详见 `W19_PITFALLS.md`），全部实测闭合。
 
 部署链核心（提权 → 挂载 → 注册 → 放行 → 白名单 → checkin → 账号持久化）全部实测通过；APK 四次重建（16:51 修复1+2 → 17:0x 快照 root 直跑 → 17:37 就绪门控 → 18:08 审查修正），签名验证通过。
 

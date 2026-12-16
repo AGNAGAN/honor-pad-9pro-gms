@@ -1,12 +1,12 @@
-# Technical Notes (`ROD-W09` / MagicOS 8 / Android 14)
+# Technical Notes (`ROD-W19` / MagicOS 8 / Android 14)
 
-This document summarizes the verified kernel, framework, and vendor-policy behaviors observed on **HONOR Pad V8 Pro (`ROD-W09`)** running MagicOS `8.0.0.188` (Android 14 SDK 34).
+This document summarizes the verified kernel, framework, and vendor-policy behaviors observed on **HONOR Pad 9 Pro（柔光版） (`ROD-W19`)** running MagicOS `8.1.0.230` (Android 14 SDK 34).
 
 ---
 
 ## 1. Bootloader Lock & Systemless Bind-Mount Constraints
 
-- `ROD-W09` has a locked bootloader, meaning `/system` and `/vendor` cannot be flashed permanently.
+- `ROD-W19` has a locked bootloader, meaning `/system` and `/vendor` cannot be flashed permanently.
 - Using [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`CVE-2026-43499`, `SLIDE_MCAST_SHIFT=15`, `SLIDE_MCAST_OPT=44`), `gl_sdy` achieves `uid=0(root)` in `u:r:kernel:s0` and exposes a TCP shell on port `34567`.
 - Copying `/system/priv-app` and `/system/etc/permissions` into `/data/local/tmp/gms_sys/`, adding Google APKs + `privapp-permissions-google.xml`, and bind-mounting over `/system/priv-app` and `/system/etc/permissions` lets `PackageManagerService` register GMS/Play/GSF as genuine privileged system apps upon `pkill -9 system_server`.
 - Because `PrebuiltGmsCore` `26.44.32` does not require `EXTRACT_NATIVE_LIBS` (`arm64-v8a` `.so` libraries are stored uncompressed inside the APK), placing it directly at `/data/local/tmp/gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk` ensures GMS always boots at `26.44.32` after rescan without relying on `/data/app` updates that could be pruned at early boot.
@@ -15,7 +15,7 @@ This document summarizes the verified kernel, framework, and vendor-policy behav
 
 ## 2. MagicOS 8 HAware Single-UID Network Restriction
 
-Disassembly of `services-magic.jar` (`HwNetworkPolicyManagerService` & `HwNetworkManagementService`) confirmed that MagicOS 8 on `ROD-W09` uses the exact HAware Binder mechanism documented in [`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms):
+Disassembly of `services-magic.jar` (`HwNetworkPolicyManagerService` & `HwNetworkManagementService`) confirmed that MagicOS 8 on `ROD-W19` uses the exact HAware Binder mechanism documented in [`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms):
 
 - **Symptom**: `ConnectivityService: HAware Block uid: <gms_uid>` in `logcat`, causing GMS Checkin and Auth to silently fail while Play Store shows `ErrorActivity` ("You're offline"). `persist.sys.iaware_google_conn` (`AwareIntelligentRecg.mGoogleConnStat`) is merely telemetry and does **not** control the block.
 - **Read state (`netpolicy` code `1003` / `0x3eb`)**: `isRestrictedByHaware(int uid, int type)` returns `boolean`.
@@ -24,7 +24,7 @@ Disassembly of `services-magic.jar` (`HwNetworkPolicyManagerService` & `HwNetwor
 
 ### Why `u:r:shell:s0` Is Required for `servicemanager`
 
-On `ROD-W09`, `servicemanager` rejects binder queries from `u:r:kernel:s0` (the context inherited from GhostLock) and `u:r:su:s0`. Switching the current thread's SELinux context:
+On `ROD-W19`, `servicemanager` rejects binder queries from `u:r:kernel:s0` (the context inherited from GhostLock) and `u:r:su:s0`. Switching the current thread's SELinux context:
 
 ```sh
 echo u:r:shell:s0 > /proc/self/attr/current
@@ -76,7 +76,7 @@ Two non-obvious `rish` (`ShizukuShellLoader`) behaviors directly affect automati
 
 ## 7. `BOOTCLASSPATH` Discovery on MagicOS 8
 
-Unlike older Android setups, PID 1 `/proc/1/environ` and `/init.environ.rc` on `ROD-W09` do **not** define `BOOTCLASSPATH` or `DEX2OATBOOTCLASSPATH` (those are populated for ART/Zygote via APEX runtime initialization). Running `app_process` from a `uid=0` shell without them fails silently. [`unblock_gms.sh`](../scripts/device/unblock_gms.sh) reads both variables from `/proc/$(pidof zygote64)/environ` or `/proc/$(pidof system_server)/environ` as `uid=0`, backed by a verified static fallback.
+Unlike older Android setups, PID 1 `/proc/1/environ` and `/init.environ.rc` on `ROD-W19` do **not** define `BOOTCLASSPATH` or `DEX2OATBOOTCLASSPATH` (those are populated for ART/Zygote via APEX runtime initialization). Running `app_process` from a `uid=0` shell without them fails silently. [`unblock_gms.sh`](../scripts/device/unblock_gms.sh) reads both variables from `/proc/$(pidof zygote64)/environ` or `/proc/$(pidof system_server)/environ` as `uid=0`, backed by a verified static fallback.
 
 ---
 

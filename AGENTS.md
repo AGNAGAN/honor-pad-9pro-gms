@@ -1,12 +1,12 @@
-# Agent Instructions (`honor-pad-v8pro-gms`)
+# Agent Instructions (`honor-pad-9pro-gms`)
 
-This document specifies exact preconditions, invariants, file contracts, and verification commands for AI coding/device agents reproducing or maintaining native GMS on **HONOR Pad V8 Pro (`ROD-W09`)**.
+This document specifies exact preconditions, invariants, file contracts, and verification commands for AI coding/device agents reproducing or maintaining native GMS on **HONOR Pad 9 Pro（柔光版） (`ROD-W19`)**.
 
 ## 1. Applicability Gate (Check Before Acting)
 
 Verify target device identity before running GhostLock or applying MagicOS HAware transactions:
 
-- Device model: `getprop ro.product.model` == `ROD-W09`
+- Device model: `getprop ro.product.model` == `ROD-W19`
 - Android SDK: `getprop ro.build.version.sdk` == `34`
 - Kernel string: `uname -r` == `5.10.66-android12-9-ge639f4185278` (exact match required for `GhostLock-ROD-W09` `mtk-SDY-AN00_8.0.0.220` offsets)
 

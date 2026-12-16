@@ -1,4 +1,4 @@
-# ROD-W19 适配代码变更记录（honor-pad-v8pro-gms）
+# ROD-W19 适配代码变更记录（honor-pad-9pro-gms）
 
 - 日期：2026-12-16
 - 范围：仓库工作树相对上游 HEAD 的源码改动（`git diff` 实测）+ 设备侧产物

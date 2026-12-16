@@ -105,7 +105,7 @@ public class ShellWorker extends IShellWorker.Stub {
             else if ("selinux".equals(k)) selinux = v;
         }
         if (!RootBridge.isCompatDevice(model, sdk, kernel)) {
-            throw new IllegalStateException("设备或内核不匹配（需 ROD-W09 / SDK 34 / "
+            throw new IllegalStateException("设备或内核不匹配（需 ROD-W19 / SDK 34 / "
                     + RootBridge.EXPECTED_KERNEL + "，当前: " + model + " / SDK " + sdk + " / " + kernel + "）");
         }
         if ("Permissive".equalsIgnoreCase(selinux)) {

@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# One-tap native GMS restore + HAware unblock for HONOR Pad V8 Pro (ROD-W09).
+# One-tap native GMS restore + HAware unblock for HONOR Pad 9 Pro（柔光版） (ROD-W19).
 # Usage: bash ~/gms/root-on.sh [--unblock] [--keep-permissive] [--boot]
 # NOTE:
 #   1) Shizuku `rish` swallows remote exit codes (always returns 0), so predicates check stdout markers.

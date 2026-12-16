@@ -444,7 +444,7 @@ public class MainActivity extends Activity {
         titleCol.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("HONOR Pad V8 Pro · 原生 Google Play 恢复与直连");
+        sub.setText("HONOR Pad 9 Pro（柔光版） · 原生 Google Play 恢复与直连");
         sub.setTextColor(Color.parseColor(pal.textSecondary));
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         sub.setPadding(0, dp(3), 0, 0);
@@ -1210,7 +1210,7 @@ public class MainActivity extends Activity {
             btnPrimary.setText("已拦截：内核不匹配");
             btnSecondary.setEnabled(false);
             btnTertiary.setEnabled(false);
-            txtHint.setText("仅支持 ROD-W09 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
+            txtHint.setText("仅支持 ROD-W19 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
             return;
         }
 
