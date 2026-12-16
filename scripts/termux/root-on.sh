@@ -21,6 +21,15 @@ for arg in "$@"; do
   esac
 done
 
+# M12: Shared lock to prevent concurrent root-on.sh invocations (auto_restore vs manual).
+# mkdir-based (atomic); released via trap on EXIT.
+LOCKDIR="$HOME/gms/.root-on.lock"
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+  ERR "另一个 root-on.sh 实例正在运行，请等待完成后再试"
+  exit 5
+fi
+trap 'rm -rf "$LOCKDIR"' EXIT
+
 MSG(){ printf "\033[1;32m[*]\033[0m %s\n" "$*"; }
 WARN(){ printf "\033[1;33m[!]\033[0m %s\n" "$*"; }
 ERR(){ printf "\033[1;31m[!]\033[0m %s\n" "$*"; }
@@ -66,7 +75,7 @@ fi
 MSG "Shizuku 已就绪"
 
 # 同步设备端脚本，并在缺少二进制时补传
-for f in unblock_gms.sh grant_perms_shell.sh post_rescan.sh; do
+for f in unblock_gms.sh gsf_rotate.sh grant_perms_shell.sh post_rescan.sh; do
   if [ -f "$GMSDIR/$f" ]; then
     "$RISH" -c "cat > /data/local/tmp/$f && chmod 755 /data/local/tmp/$f" < "$GMSDIR/$f"
     sleep 0.2
@@ -98,6 +107,13 @@ MSG "启动 GhostLock 临时 root (约 20~60 秒)..."
 if rhas; then
   MSG "临时 root 会话已在运行，跳过提权"
 else
+  # Invariant 2: if SELinux is already Permissive but :34567 is closed,
+  # refuse re-exploitation (would trigger kernel panic on second GhostLock run).
+  selinux_state=$("$RISH" -c "getenforce" 2>/dev/null || echo "unknown")
+  if [ "$selinux_state" = "Permissive" ]; then
+    ERR "SELinux 已是 Permissive 但 :34567 未开——疑似上次提权残留，为防重复提权触发内核重启，请重启平板后再运行"
+    exit 3
+  fi
   nohup "$RISH" </dev/null -c "cd /data/local/tmp; export KSU_RUNDIR=/data/local/tmp/glrun_sdy; export SLIDE_MCAST_SHIFT=15; export SLIDE_MCAST_OPT=44; exec $EXP </dev/null >/data/local/tmp/gl.log 2>&1" </dev/null >/dev/null 2>&1 &
   ok=0
   for i in $(seq 1 60); do
@@ -121,7 +137,13 @@ if [ $UNBLOCK_ONLY -eq 1 ] && rtest "test -f /system/priv-app/PrebuiltGmsCore/Pr
 fi
 
 MSG "挂载 GMS systemless 目录..."
-rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null || true; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null || true; echo MOUNT_OK" | grep -q "MOUNT_OK" && MSG "挂载完成" || WARN "挂载回显异常，继续重扫"
+mount_out=$(rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null; rc1=\$?; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null; rc2=\$?; if [ \$rc1 -ne 0 ] || [ \$rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi; mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED")
+if echo "$mount_out" | grep -q "MOUNT_OK"; then
+  MSG "挂载完成"
+else
+  WARN "挂载失败 (rc1/rc2 非 0 或挂载未生效) — 中止重扫，请检查残留挂载"
+  exit 4
+fi
 
 MSG "启动后台单次重扫与 HAware 网络放行（期间桌面会黑屏重启约 1 分钟，属正常现象）..."
 rsend "rm -f /data/local/tmp/post_rescan.log; setsid /system/bin/sh /data/local/tmp/post_rescan.sh none </dev/null >/dev/null 2>&1 &" >/dev/null

@@ -24,5 +24,18 @@ rsend "iptables -C INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null || ipt
 
 if [ $FULL -eq 1 ]; then
   MSG "Unmounting GMS systemless bind mounts and restoring SELinux Enforcing..."
-  rsend "umount /system/priv-app 2>/dev/null; umount /system/etc/permissions 2>/dev/null; setenforce 1; getenforce" | grep -qi enforcing && MSG "Unmounted & SELinux: Enforcing" || WARN "Check unmount/SELinux status manually"
+  rsend "umount /system/priv-app 2>/dev/null; rc1=\$?
+  umount /system/etc/permissions 2>/dev/null; rc2=\$?
+  if [ \$rc1 -ne 0 ] || [ \$rc2 -ne 0 ]; then
+    echo UMOUNT_FAILED rc1=\$rc1 rc2=\$rc2
+    exit 0
+  fi
+  setenforce 1; getenforce" | tee /tmp/_rootoff.out
+  if grep -q UMOUNT_FAILED /tmp/_rootoff.out; then
+    WARN "umount failed (mount still busy) — refusing setenforce 1 per invariant 1"
+    rm -f /tmp/_rootoff.out
+    exit 1
+  fi
+  grep -qi enforcing /tmp/_rootoff.out && MSG "Unmounted & SELinux: Enforcing" || WARN "Check unmount/SELinux status manually"
+  rm -f /tmp/_rootoff.out
 fi

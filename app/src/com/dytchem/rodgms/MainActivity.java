@@ -104,6 +104,13 @@ public class MainActivity extends Activity {
         }
     };
 
+    // M14: Periodic refresh while waiting for account service readiness.
+    private final Runnable accountReadyPollRunnable = () -> {
+        if (isForeground && !busy) {
+            probeChannelAndRefresh();
+        }
+    };
+
     private static final class ThemePalette {
         final boolean dark;
         final String pageBg;
@@ -1173,6 +1180,7 @@ public class MainActivity extends Activity {
         String state = j.optString("restoreState", "");
         String postTail = j.optString("postLogTail", "");
         String model = j.optString("model", "");
+        String sdk = j.optString("sdk", "");
         String kernel = j.optString("kernel", "");
 
         String summary = "STATE ch=" + channel + " root=" + rootOpen + " mounted=" + mounted
@@ -1184,6 +1192,7 @@ public class MainActivity extends Activity {
             RootBridge.appendLocalLog(getAppLogFile(), summary);
         }
 
+        ui.removeCallbacks(accountReadyPollRunnable);
         if ("root_direct".equals(channel) || rootOpen) {
             setMetric(dotChannel, valChannel, subChannel, pal.okDot, "Root 直连", pal.okFg, ":34567 已就绪 · 免 Shizuku");
         } else {
@@ -1235,14 +1244,22 @@ public class MainActivity extends Activity {
         }
 
         if (!compatOk) {
-            setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
-            btnPrimary.setEnabled(false);
-            btnPrimary.setText("已拦截：内核不匹配");
-            btnSecondary.setEnabled(false);
-            btnTertiary.setEnabled(false);
-            btnRotate.setEnabled(false);
-            txtHint.setText("仅支持 ROD-W19 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
-            return;
+            // M3: Distinguish "confirmed mismatch" from "identity unknown" (partial output).
+            boolean identityKnown = !model.isEmpty() && !sdk.isEmpty() && !kernel.isEmpty();
+            if (identityKnown) {
+                setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
+                btnPrimary.setEnabled(false);
+                btnPrimary.setText("已拦截：内核不匹配");
+                btnSecondary.setEnabled(false);
+                btnTertiary.setEnabled(false);
+                btnRotate.setEnabled(false);
+                txtHint.setText("仅支持 ROD-W19 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
+                return;
+            } else {
+                // Identity unknown (partial status read) — warn but allow retry.
+                setBadge("状态读取不完整", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
+                txtHint.setText("状态读取不完整（model/sdk/kernel 缺失），请点「刷新」重试");
+            }
         }
 
         if (lockActive) {
@@ -1301,6 +1318,9 @@ public class MainActivity extends Activity {
                 btnPrimary.setEnabled(false);
                 btnPrimary.setText("系统服务就绪中…");
                 txtHint.setText("恢复链已完成，账号服务仍在启动（约数分钟）；就绪后将自动提示可打开 Play");
+                // M14: Schedule periodic refresh (~10s) so UI auto-transitions when account service comes up.
+                ui.removeCallbacks(accountReadyPollRunnable);
+                ui.postDelayed(accountReadyPollRunnable, 10000);
             } else if (!graceValid) {
                 setBadge("认证宽限已过期 / 未认证", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
                 recoverySessionActive = false;
@@ -1439,7 +1459,14 @@ public class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     busy = false;
                     btnRotate.setEnabled(true);
-                    appendLog("连接重置（若桌面正在重载属正常现象）: " + e.getMessage());
+                    String msg = e.getMessage();
+                    if (e instanceof android.os.DeadObjectException
+                            || msg != null && msg.contains("Connection reset")
+                            || msg != null && msg.contains("SocketTimeout")) {
+                        appendLog("连接重置（若桌面正在重载属正常现象）: " + msg);
+                    } else {
+                        appendLog("操作异常: " + msg);
+                    }
                     probeChannelAndRefresh();
                 });
             }

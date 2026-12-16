@@ -211,7 +211,16 @@ printf "%s\n" "$INSP_AFTER" | grep -q "uid=$GMS_UID restricted=true" && RECHECK_
 printf "%s\n" "$INSP_AFTER" | grep -q "uid=$PLAY_UID restricted=true" && RECHECK_BAD=1
 if [ "$RECHECK_BAD" -eq 1 ]; then
   echo "=== RE-UNBLOCK AFTER CHECKIN ==="
-  run_unblock_pass
+  for _try in 1 2 3; do
+    run_unblock_pass
+    INSP_AFTER=$(/system/bin/app_process /system/bin HonorNetworkControl inspect-uids $UIDS 2>/dev/null || true)
+    RECHECK_BAD=0
+    printf "%s\n" "$INSP_AFTER" | grep -q "uid=$GMS_UID restricted=true" && RECHECK_BAD=1
+    printf "%s\n" "$INSP_AFTER" | grep -q "uid=$PLAY_UID restricted=true" && RECHECK_BAD=1
+    [ "$RECHECK_BAD" -eq 0 ] && break
+    echo "RETRY_REUNBLOCK attempt=$_try"
+    sleep 1
+  done
 fi
 
 read_gsf_state
