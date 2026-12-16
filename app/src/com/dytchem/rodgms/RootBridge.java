@@ -158,7 +158,11 @@ final class RootBridge {
             }
         }
         if (!markerFound) {
-            throw new java.io.IOException("Root channel EOF without termination marker — gl_sdy may have died mid-command (partial output: " + out.length() + " chars)");
+            if (out.length() == 0) {
+                throw new java.io.IOException("Root channel EOF without output — gl_sdy may have died mid-command");
+            }
+            // Command exited early (e.g. NO_GMS_SYS, MOUNT_FAILED, APP_DATA_SKIP_*) before
+            // printing the marker. Return partial output; callers check their own error markers.
         }
         return out.toString();
     }
@@ -486,7 +490,9 @@ final class RootBridge {
                 + "echo \"---POST_LOG---\"\n"
                 + "tail -n 20 '" + POST_LOG + "' 2>/dev/null || true";
 
-        String raw = sendRootCommand(cmd, 15000);
+        // M2: 30s timeout — this command includes multiple dumpsys, app_process Binder calls,
+        // and file scans; 15s was too tight on a busy system.
+        String raw = sendRootCommand(cmd, 30000);
         JSONObject j = new JSONObject();
         j.put("channel", "root_direct");
         j.put("rootPortOpen", true);
@@ -612,10 +618,12 @@ final class RootBridge {
                                 + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi; "
                                 + "mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                 if (m.contains("NO_GMS_SYS")) {
+                    sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
                     sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                     return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
                 }
                 if (!m.contains("MOUNT_OK")) {
+                    sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
                     sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                     return "ERR: 挂载失败: " + m;
                 }
@@ -643,6 +651,7 @@ final class RootBridge {
                         10000);
                 return "RESCAN_STARTED" + (appRestoreOut.trim().isEmpty() ? "" : " | " + appRestoreOut.trim());
             } catch (Exception e) {
+                sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
                 sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                 return "ERR: " + e.getMessage();
             }

@@ -249,8 +249,13 @@ public class ShellWorker extends IShellWorker.Stub {
             if ("grant_perms".equals(action)) {
                 deployAssetsFromApk(apkPath);
                 String snap = RootBridge.snapshotVendingViaShell(false);
+                // M5: Account snapshot via root channel if available (uid 2000 can't read 0700 dirs).
+                String acctSnap = "";
+                if (RootBridge.isPortOpen(RootBridge.GL_PORT)) {
+                    acctSnap = RootBridge.snapshotAccountViaShell(true);
+                }
                 String g = RootBridge.execShell("sh '" + RootBridge.TMP_DIR + "/grant_perms_shell.sh'");
-                return "SNAPSHOT: " + snap + "\n" + g;
+                return "SNAPSHOT: " + snap + "\nACCOUNT_SNAPSHOT: " + acctSnap + "\n" + g;
             }
             if ("unblock_only".equals(action) || "rotate_grace".equals(action)) {
                 if (!acquireLock()) {
@@ -288,6 +293,7 @@ public class ShellWorker extends IShellWorker.Stub {
                     deployAssetsFromApk(apkPath);
                     writeState("EXPLOIT");
                     if (!new File(RootBridge.GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").isFile()) {
+                        writeState("FAILED");
                         releaseLock();
                         return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
                     }
@@ -299,6 +305,7 @@ public class ShellWorker extends IShellWorker.Stub {
                                     + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi; "
                                     + "mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                     if (!m.contains("MOUNT_OK")) {
+                        writeState("FAILED");
                         releaseLock();
                         return "ERR: 挂载失败: " + m;
                     }

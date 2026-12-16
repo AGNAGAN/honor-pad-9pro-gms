@@ -21,15 +21,6 @@ for arg in "$@"; do
   esac
 done
 
-# M12: Shared lock to prevent concurrent root-on.sh invocations (auto_restore vs manual).
-# mkdir-based (atomic); released via trap on EXIT.
-LOCKDIR="$HOME/gms/.root-on.lock"
-if ! mkdir "$LOCKDIR" 2>/dev/null; then
-  ERR "另一个 root-on.sh 实例正在运行，请等待完成后再试"
-  exit 5
-fi
-trap 'rm -rf "$LOCKDIR"' EXIT
-
 MSG(){ printf "\033[1;32m[*]\033[0m %s\n" "$*"; }
 WARN(){ printf "\033[1;33m[!]\033[0m %s\n" "$*"; }
 ERR(){ printf "\033[1;31m[!]\033[0m %s\n" "$*"; }
@@ -50,6 +41,24 @@ rtest(){
   done
   return 1
 }
+
+# M12: Shared lock (mkdir-based, stale >5min stolen); released via trap on EXIT.
+LOCKDIR="$HOME/gms/.root-on.lock"
+if [ -d "$LOCKDIR" ]; then
+  lock_ts=$(cat "$LOCKDIR/ts" 2>/dev/null || echo 0)
+  now=$(date +%s 2>/dev/null || echo 0)
+  if [ $((now - lock_ts)) -gt 300 ]; then
+    WARN "Stale lock detected (>5min), stealing..."
+    rm -rf "$LOCKDIR"
+  fi
+fi
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+  ERR "另一个 root-on.sh 实例正在运行，请等待完成后再试"
+  exit 5
+fi
+date +%s > "$LOCKDIR/ts" 2>/dev/null || true
+trap 'rm -rf "$LOCKDIR"' EXIT
+
 
 shizuku_ok(){ "$RISH" </dev/null -c "id" 2>/dev/null | grep -F "uid=2000" >/dev/null; }
 
@@ -109,7 +118,12 @@ if rhas; then
 else
   # Invariant 2: if SELinux is already Permissive but :34567 is closed,
   # refuse re-exploitation (would trigger kernel panic on second GhostLock run).
-  selinux_state=$("$RISH" -c "getenforce" 2>/dev/null || echo "unknown")
+  selinux_state="unknown"
+  for _try in 1 2 3; do
+    selinux_state=$(rtest "getenforce" 2>/dev/null || echo "unknown")
+    [ "$selinux_state" != "unknown" ] && break
+    sleep 0.5
+  done
   if [ "$selinux_state" = "Permissive" ]; then
     ERR "SELinux 已是 Permissive 但 :34567 未开——疑似上次提权残留，为防重复提权触发内核重启，请重启平板后再运行"
     exit 3

@@ -101,6 +101,19 @@ for f in "$GSERV_DB" "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE" "$GSF_LEGACY_XM
   [ -f "$f" ] && cp -f "$f" "$PREV_DIR/$(basename "$f")" 2>/dev/null || true
 done
 
+# M9: Verify critical identity files were backed up before proceeding.
+# If gservices.db or checkin_id_token failed to copy, abort — old identity would be lost.
+if [ -f "$GSERV_DB" ] && [ ! -f "$PREV_DIR/gservices.db" ]; then
+  echo "GSF_ROTATE_FAILED backup-error=gservices.db not copied"
+  rm -rf "$PREV_DIR" 2>/dev/null || true
+  exit 1
+fi
+if [ -f "$TOKEN_FILE" ] && [ ! -f "$PREV_DIR/checkin_id_token" ]; then
+  echo "GSF_ROTATE_FAILED backup-error=checkin_id_token not copied"
+  rm -rf "$PREV_DIR" 2>/dev/null || true
+  exit 1
+fi
+
 OLD_ID="${GSF_OLD_ID:-}"
 if [ -z "$OLD_ID" ] || [ "$OLD_ID" = "0" ]; then
   OLD_ID=""
