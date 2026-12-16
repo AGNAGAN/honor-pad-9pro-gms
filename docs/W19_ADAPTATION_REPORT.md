@@ -52,13 +52,24 @@
 2. 修复2：getStatusDirectRoot 双 BCP env + 双保险回读
 3. snapshot_account：root 直跑 + 快照前 force-stop（撕裂防护）+ 原子 staging + NO_ACCOUNT_DATA 安全门 + 放行后自动触发
 4. 就绪门控：boot_completed + account 服务 + GMS pid + dumpsys account 四条件
-5. build.sh Java 优先 + smali 与 .java 同步（仓库陷阱修复）
+5. build.sh Java 优先 + smali 与 .java 同步（仓库陷阱修复）——**已在 fork 内入库**（commit `0e6cbc4`）
 6. 453 条 `<permissions>` XML 模板（或生成脚本）——唯一导致 system_server 崩溃的失败模式，上游不提供；manifest 派生的权限清单非 Google 专有 APK，不违反分发政策
 7. W19 机型门
 
 **不提交**：
 - I18N 相关改动（dex 版本×环境交互效应，项目原配置正确）
 - `uncertified_status=1`（侧载+锁 BL 无 CTS，预期，仅影响 Play 认证标识）
+
+## 五-bis、上游 v1.2.5 合并
+
+上游在分叉后新增 `a8f502b`（v1.2.5: GSF checkin rotation），已通过 cherry-pick 合并到 fork。合并引入的新功能：
+
+- **`gsf_rotate.sh`**（176 行）：换新 GSF ID 刷新 ~25h 临时宽限；仅清 checkin 身份文件，不清应用数据/账号
+- **`rotate_grace` action**：App 新增「换新认证宽限」按钮 + 宽限失效自动触发
+- **`uncertifiedExpiryMs`**：全链路状态传递（RootBridge → ShellWorker → MainActivity）
+- **`unblock_gms.sh` 轮换触发**：检测 `uncertified_status != 1` / 过期 / 剩余 < 6h / `FORCE_ROTATE=1`
+
+冲突解决：fork 的健壮实现优先（多 pid BCP 循环、accountReady 门控），上游新功能完整接受。详见 `docs/W19_CODE_CHANGES.md` §八。
 
 ## 六、定性边界（如实标注）
 
