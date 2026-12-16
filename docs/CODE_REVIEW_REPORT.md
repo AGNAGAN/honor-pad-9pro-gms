@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16（同日更新：补充真机实测结论）
 - 合并基线：本地 `main` = `bfe53a4`（`fix: fourth rework round ...`），合并上游 `upstream/main` = `c7a19ec`（包含上游 `v1.2.5` / `v1.2.6` 变更），合并提交 `5f8816e`；真机实测阶段另有两个修复提交 `3d64e09`（锁 guard 残留）与 `6e1505f`（挂载判定改用 mountinfo）。
-- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）；未推送远端。
+- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）；未推送远端。真机实测阶段共三个修复提交：`3d64e09`（锁 guard 残留）、`6e1505f`（挂载判定改用 mountinfo）、`d33a416`（root-off 惰性卸载兜底）。
 
 > [!IMPORTANT]
 > **验证边界（如实声明）**
@@ -34,7 +34,7 @@
   - `restore_full` 同步/异步通道均精确返回 `RESCAN_STARTED`，`MainActivity.triggerAction` 使用 `safeRes.equals("RESCAN_STARTED")` 判定成功；失败/超时路径写入 `STATE=FAILED` 并按约定保留锁或释放。
   - **真机修复（`3d64e09`）**：成功路径原以 `rmdir` 清理 guard，但 guard 内含 `token`/`ts` 文件导致 `rmdir` 失败、guard 残留；残留 guard 的新鲜 `ts` 使下一次 `lock_acquire` 在 5×1s 重试后返回 `BUSY`，直到 30s stale 回收才恢复。实测复现（重获锁失败 5.8s），修复为 `rm -rf` 后 478ms 成功、连续 3 次 acquire/release 无残留。
 - **`post_rescan.sh`**：统一锁校验/获取、心跳、挂载检查失败 `MOUNT_NOT_ACTIVE`、`system_server` 等待后仍存活则跳过账号还原（`SYSTEM_SERVER_STILL_ALIVE`）、`harden_port_34567` 双栈校验、失败状态与日志。挂载判定用**文件存在性**（不依赖 `mount` 输出）。
-- **`root-off.sh`**：采用上游 `--full` 语义：先 `umount`，检查 `/proc/mounts` 中两个挂载点均已消失后才 `setenforce 1`，输出 `UNMOUNTED_SELINUX=` / `STILL_MOUNTED_SELINUX=`；不清除 `gl_sdy`，不执行 `--keep-permissive`。
+- **`root-off.sh`**：采用上游 `--full` 语义：先 `umount`（GMS 运行时 EBUSY 则 `umount -l` 惰性兜底，真机实测发现并修复），检查 mountinfo 中 `gms_sys` 挂载均已消失后才 `setenforce 1`，输出 `UNMOUNTED_SELINUX=` / `STILL_MOUNTED_SELINUX=`；不清除 `gl_sdy`，不执行 `--keep-permissive`。
 - **`root-on.sh`**：保留 ROD-W19 门禁与 `getenforce` 捕获重试（未知状态拒绝提权）、同步列表包含 `gsf_rotate.sh`、统一锁串行化挂载/放行/重扫与 token 交接、挂载 `rc1/rc2` + 文件 + **`/proc/self/mountinfo`** 校验（`6e1505f`，原 `mount | grep gms_sys` 在 toybox 下不输出 bind 挂载源路径而恒失败）。
 - **`unblock_gms.sh`**：保留本地 `RETRY_UNBLOCK`/`RETRY_REUNBLOCK`/`GSF_GRACE_REFRESHED`/smartpower 保护，并入上游 3 次状态读取、严格数字 expiry、6 小时宽限、最长 10 秒轮询复查，以及事务式 `checkin_backup` 更新（失败时保留旧备份并将 `BACKUP_UPDATE_FAILED` 纳入最终成功判据、状态/历史日志）。
 - **`gsf_rotate.sh`**：自包含 `CLASSPATH`/双 `BOOTCLASSPATH` 推导与静态回退；重复停止应用下清理两个 Play 缓存（`rm -rf`）；等待身份文件后校验 `gservices.db`/`checkin_id_token`；回滚失败显式上报；`rotation_prev` 使用 manifest 记录存在文件并聚合恢复结果；新身份备份更新采用“全量 staging（temp → chmod 600 → `cmp`）→ 旧备份移至 `.old` → 发布 → 失败回滚旧备份/清理新发布”的事务式流程。
@@ -53,7 +53,7 @@
 
 | 编号 | 原问题 | 当前状态与实现要点 |
 |---|---|---|
-| H1 | `root-off.sh --full` 在 umount 失败后仍 `setenforce 1` | ✅ 代码路径已按 `/proc/mounts` 双挂载点检查实现；**真机未执行**（未运行 root-off）。 |
+| H1 | `root-off.sh --full` 在 umount 失败后仍 `setenforce 1` | ✅ 代码路径按 mountinfo 双挂载点检查实现；**真机实测**：卸载→校验→Enforcing 成功（GMS 运行时 EBUSY 场景由惰性卸载兜底修复，`d33a416`）。 |
 | H2 | `root-on.sh` 同步脚本列表缺 `gsf_rotate.sh` | ✅ 列表与存在性检查包含之；Termux 入口未真机使用。 |
 | H3 | `gsf_rotate.sh` 用 `rm -f` 清理 `gservices_disk_cache` | ✅ 已 `rm -rf`；真机 `FORCE_ROTATE=1` 实测轮换成功，该路径实际为目录（`rm -rf` 适用）。 |
 | H4 | `:34567` 通道缺显式成功/失败语义 | ✅ `( cmd )` + `rc=$?` marker；真机实测中 root 通道命令（含锁操作、post_rescan 启动）均按 marker 判定，无未标记 EOF。 |
@@ -67,7 +67,7 @@
 | M1 | `execShell` 无超时/异常泄漏子进程 | ✅ 超时+destroyForcibly；Shizuku 通道真机状态读取多次调用无泄漏迹象。 |
 | M2 | `getStatusDirectRoot` 40 余条语句共用 15s 超时 | ✅ 30s 超时 + 轻量轮询；真机多次状态读取（含 30s 重型命令）均正常返回。 |
 | M3 | `compatOk` 身份缺失时误判不兼容 | ✅ 区分确认不匹配与缺失；真机冷启动 model/sdk/kernel 正常回读。 |
-| M4 | Shizuku 通道 `restore_full` 缺应用数据还原 | ✅ 代码就位；**真机未走通**（冷启动 restore_full 在修复前止步于挂载验证误报，修复后未再次触发完整 UI 流程）。 |
+| M4 | Shizuku 通道 `restore_full` 缺应用数据还原 | ✅ 代码就位；**真机实测**：22:42 冷启动经 ShellWorker `restore_full` 走通提权→挂载→重扫全链路（应用数据还原因重扫前 packages.list 无 GSF 行而跳过 `APP_DATA_SKIP_NO_UID`，见第六节第 5 项边界）。 |
 | M5 | Shizuku 权限/放行后缺账号快照 | ✅ root 端口开放时执行快照；真机 RootBridge 直连路径 `ACCOUNT_SNAPSHOT: SNAPSHOT_OK (192 files)` 实测通过。 |
 | M6 | `restore_full` 异常不写 `STATE=FAILED` | ✅ 失败分支写 `STATE=FAILED`；真机实测两次失败均正确写入状态文件。 |
 | M7 | `post_rescan.sh` 无锁/只删不建 | ✅ 统一 guard+token 锁；真机实测错误 token/缺 token 的 `LOCK_MISSING` 拒绝、stale takeover、30s guard 回收、token 匹配释放全部按预期。 |
@@ -91,7 +91,7 @@
 
 | 项目 | 当前代码状态 | 验证范围 |
 |---|---|---|
-| 挂载期间不 `kill -9 gl_sdy` / 不 `setenforce 1` | `root-off.sh --full` 先卸载并检查 `/proc/mounts`；`post_rescan.sh`/`root-on.sh` 保留挂载校验与硬约束注释/逻辑 | 真机：整个实测期间 `gl_sdy` 存活、SELinux 保持 Permissive；**root-off 未执行** |
+| 挂载期间不 `kill -9 gl_sdy` / 不 `setenforce 1` | `root-off.sh --full` 先卸载并检查 mountinfo；`post_rescan.sh`/`root-on.sh` 保留挂载校验与硬约束注释/逻辑 | 真机：整个实测期间 `gl_sdy` 存活、SELinux 保持 Permissive；`root-off --full` 仅在双挂载确认消失后恢复 Enforcing（实测通过） |
 | 不重复运行 GhostLock | `root-on.sh` 检查 Permissive+端口关闭并拒绝；`ShellWorker.startGhostLockIfNeeded` 有对应门禁 | 真机：冷启动提权一次成功；门禁代码路径未注入误配场景 |
 | 不依赖 `rish` 退出码 | `rtest` 使用 `__RTEST_OK__`/`__RTEST_FAIL__` 输出标记与重试；`:34567` 命令使用 `rc=$?` 标记 | 真机：`:34567` 通道 marker 判定工作正常 |
 | 双 `BOOTCLASSPATH`/`DEX2OATBOOTCLASSPATH` | `unblock_gms.sh`、`gsf_rotate.sh`、`RootBridge` 均从 `zygote64`/`system_server` 提取并带静态回退 | 真机：gsf_rotate 独立运行与 post_rescan 内 unblock 均依赖该推导并成功 |
@@ -115,7 +115,7 @@
 2. **`grant_perms_shell.sh`**：`SHELL_GRANT_DONE`；白名单 vending/gms/gsf/rodgms 四包；vending `INSTALL_PACKAGES`/`MANAGE_USERS`/`FOREGROUND_SERVICE_SYSTEM_EXEMPTED` granted=true。
 3. **`:34567` 防火墙**：IPv4 与 IPv6 `DROP ! -i lo --dport 34567` 规则均在（`-C` 命中），`gl_sdy` 存活，SELinux Permissive。
 4. **`gsf_rotate.sh FORCE_ROTATE=1`（独立运行）**：`GSF_ROTATE_OK old=3602119736007103422 new=3921563726544560974`；`checkin_backup` 事务更新（0600 三文件）；无 `rotation_prev` 残留；`accounts_ce.db` 完好；轮换后 Play 正常加载（无 BAD_AUTHENTICATION）。
-5. **冷启动恢复链路**：重启后 Enforcing、无 gl_sdy、GMS 未挂载；App 冷启动经 **Shizuku 通道**（`ch=shizuku`，ShellWorker uid=2000 连接成功）读取状态；自动 `restore_full` 提权成功（exploit chain complete）；bind 挂载生效（mountinfo 双挂载）；`post_rescan.sh` 全链路 `STATE=DONE`（checkin 验证新 android_id、`UNBLOCK_VERIFIED_OK`、宽限至 12-17 23:25、`PORT_34567_LOOPBACK_ONLY`、SELinux Permissive）；App 终态显示「已系统级挂载 / 认证宽限有效 / 账号已备份 / Play 55.0.19-34 白名单就绪」。
+5. **冷启动恢复链路（含 App UI 驱动全链路，22:42 实测）**：重启后 Enforcing、无 gl_sdy、GMS 未挂载；App 冷启动经 **Shizuku 通道**（`ch=shizuku`，ShellWorker uid=2000 连接成功）读取状态并自动触发 `restore_full`（`[SHIZUKU_ACTION] restore_full`）；提权成功（exploit chain complete）；bind 挂载生效且修复后 mountinfo 判定通过；状态机 EXPLOIT→RESCANNING→UNBLOCKING→**DONE**；`post_rescan.sh` 全链路（checkin 验证 `android_id=3579017303997744348`、`UNBLOCK_VERIFIED_OK`、宽限至 12-17 23:39、`PORT_34567_LOOPBACK_ONLY`、SELinux Permissive、`unblock_ok=1`）；App 终态显示「已系统级挂载 / 认证宽限有效 / 账号已备份 / Play 55.0.19-34 白名单就绪」。
 6. **Play 认证**：`BAD_AUTHENTICATION`（`Long live credential not available`）根因定位为放行后 GMS 凭据重建窗口内的瞬态（`GoogleAccountDataStore.pb` 31B→278B 含加密凭据、`IntermediateTokenStore.pb` 10B→8KB 多 scope token 均在 22:12 重建），随后自愈；账号设置页与 Play 主页（个性化推荐）均正常。**非代码缺陷**。
 7. **`persist.log.tag`**：实测期间发现为 `M`（历史调试残留），已按不变量恢复为 `S`。
 
@@ -125,6 +125,7 @@
 |---|---|---|
 | 锁 guard 残留 | 成功 acquire 后 guard 非空目录残留，下一次 acquire 阻塞 ~5.8s 返回 BUSY，30s stale 回收才恢复 | `3d64e09`：成功路径 `rmdir`→`rm -rf`（两处：post_rescan.sh / RootBridge.java） |
 | 挂载验证误报 | ① `mount \| grep gms_sys` 在 toybox 下恒失败（挂载成功报 MOUNT_FAILED）；② pm 惰性扫描竞态给出假 MOUNTED（restore_full 跳过整个恢复流程） | `6e1505f`：四处挂载判定统一改为「文件存在 + `grep gms_sys /proc/self/mountinfo`」（RootBridge×2、ShellWorker×2、root-on.sh） |
+| `root-off --full` 无法完成卸载 | GMS/system_server 持有 apk 时普通 `umount /system/priv-app` 返回 EBUSY，`still=1` 导致永远不恢复 Enforcing | 惰性卸载兜底（`umount -l`）+ mountinfo 校验后 setenforce；实测卸载→Enforcing 成功 |
 
 ---
 
@@ -140,21 +141,19 @@
 
 ## 六、真机验证边界（如实声明）
 
-**已通过**：锁协议语义与 stale 回收、grant_perms 白名单/权限、防火墙双栈规则、GSF 真实轮换与事务备份、冷启动 Shizuku 状态通道、GhostLock 提权、bind 挂载、post_rescan 全链路（重扫/账号还原/放行/checkin/防火墙）、Play 认证自愈、App 终态全绿。
+**已通过**：锁协议语义与 stale 回收、grant_perms 白名单/权限、防火墙双栈规则、GSF 真实轮换与事务备份、冷启动 Shizuku 状态通道、GhostLock 提权、bind 挂载、post_rescan 全链路（重扫/账号还原/放行/checkin/防火墙）、Play 认证自愈、App 终态全绿、**App UI 驱动的完整冷启动恢复**（22:42 冷启动：EXPLOIT→RESCANNING→UNBLOCKING→DONE，经 Shizuku ShellWorker `restore_full` 全链路）、**`root-off --full` 卸载语义**（umount→mountinfo 校验→Enforcing；实测发现 GMS 运行时普通 umount EBUSY，已加惰性卸载兜底并提交）。
 
 **未验证（静态/编译通过 ≠ 真机通过）**：
-1. App UI 驱动的 `restore_full` 完整冷启动流程（修复后代码已安装且状态读取正常，但未在干净冷启动上完整走一遍 UI 触发链路；本次冷启动的恢复由修复前 bug 半途而废后以手动 `post_rescan` 补全）。
-2. `post_rescan.sh` 的 `MOUNT_NOT_ACTIVE` 与 `SYSTEM_SERVER_STILL_ALIVE` 失败路径（未注入失败场景）。
-3. `root-off.sh --full`（未执行）。
-4. ShellWorker `runAction` 各动作（restore_full/unblock_only/rotate_grace 经 Shizuku 通道）——仅状态读取经 Shizuku 验证通过。
-5. App 侧锁并发/心跳与 `unblock_gms.sh` 调用方心跳的并发实测（脚本级锁测试已通过）。
-6. Termux（`root-on.sh`/`root-off.sh`）入口与 Termux 并发冷启动早期竞态（M12）。
-7. `gservices_disk_cache` 已在轮换中被 `rm -rf` 处理（隐含为目录），但未单独 `ls -ld` 记录。
-8. 从外部主机对 `:34567` 的 IPv4/IPv6 实际阻断（仅验证了规则存在与 loopback 可达）。
-9. 可重复构建：构建依赖本机 keystore 与离线补位流程，未在干净环境声明可重复构建。
+1. `post_rescan.sh` 的 `MOUNT_NOT_ACTIVE` 与 `SYSTEM_SERVER_STILL_ALIVE` 失败路径（未注入失败场景）。
+2. ShellWorker `runAction` 的 `unblock_only`/`rotate_grace` 动作（`restore_full` 已实测；另两个动作与 RootBridge 直连版等价，静态一致）。
+3. Termux（`root-on.sh`/`root-off.sh`）入口实机执行与 Termux 并发冷启动早期竞态（M12）。
+4. App 侧锁并发/心跳与 `unblock_gms.sh` 调用方心跳的并发实测（脚本级锁测试已通过）。
+5. `APP_DATA_SKIP_NO_UID` 场景：冷启动恢复在重扫前执行应用数据还原时 `packages.list` 尚无 GSF 行（uid 解析失败跳过）——数据未丢失（CE 数据跨重启保留），但「重扫前还原」依赖重扫后的 packages.list，属设计边界；如需覆盖被清数据场景，建议将 uid 解析改为重扫后执行或从 `dumpsys` 取得。
+6. 从外部主机对 `:34567` 的 IPv4/IPv6 实际阻断（仅验证了规则存在与 loopback 可达）。
+7. 可重复构建：构建依赖本机 keystore 与离线补位流程，未在干净环境声明可重复构建。
 
 ## 七、结论
 
 - 上游 `v1.2.5`/`v1.2.6` 的变更已按冲突逐项整合，本地 ROD-W19 适配与有效返工修复保留；合并后真机实测**发现并修复了两个真实缺陷**（锁 guard 残留、挂载判定误报），均已提交（`3d64e09`、`6e1505f`）并在设备上复测通过。
-- 真机已验证：冷启动 Shizuku 状态通道、提权、挂载、重扫全链路、放行/Checkin/宽限、防火墙、白名单/权限、GSF 轮换事务、锁协议语义、Play 认证。
-- 剩余未验证项见第六节；后续如需宣称「全部真机通过」，需补齐第六节清单（尤其是 App UI 驱动的完整冷启动恢复与 root-off 卸载路径）。
+- 真机已验证：冷启动 Shizuku 状态通道、App UI 驱动的完整冷启动恢复（Shizuku ShellWorker `restore_full` 全链路）、提权、挂载、重扫全链路、放行/Checkin/宽限、防火墙、白名单/权限、GSF 轮换事务、锁协议语义、Play 认证、`root-off --full` 卸载语义。
+- 剩余未验证项见第六节（失败路径注入、ShellWorker 另两个动作、Termux 入口、锁并发、外部 `:34567` 阻断、可重复构建）；后续如需宣称「全部真机通过」，需补齐该清单。
