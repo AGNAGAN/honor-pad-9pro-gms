@@ -453,7 +453,7 @@ final class RootBridge {
                 + "        RESULT=BUSY\n"
                 + "      fi\n"
                 + "    fi\n"
-                + "    rmdir \"$GUARD\" 2>/dev/null || true\n"
+                + "    rm -rf \"$GUARD\" 2>/dev/null || true\n"
                 + "    break\n"
                 + "  else\n"
                 + "    gts_raw=$(cat \"$GUARD/ts\" 2>/dev/null || true)\n"

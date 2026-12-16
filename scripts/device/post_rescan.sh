@@ -146,7 +146,7 @@ lock_acquire() {
           LOCK_RESULT="BUSY"
         fi
       fi
-      rmdir "$LOCK_GUARD" 2>/dev/null || true
+      rm -rf "$LOCK_GUARD" 2>/dev/null || true
       break
     else
       _gts_raw=$(cat "$LOCK_GUARD/ts" 2>/dev/null || true)
