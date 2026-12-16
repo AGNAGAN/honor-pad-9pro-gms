@@ -14,14 +14,14 @@
   <!-- Outer background card (high contrast on both light and dark themes) -->
   <rect width="1160" height="540" rx="18" fill="#0B1120" stroke="#334155" stroke-width="2"/>
   <text x="40" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700" fill="#F8FAFC">ROD-W19 Native GMS Boot-to-Play Architecture</text>
-  <text x="40" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" fill="#94A3B8">Single-exploit recovery pipeline (Termux:Widget / Termux:Boot) + fast HAware-only unblock path</text>
+  <text x="40" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" fill="#94A3B8">Single-exploit recovery pipeline (ROD GMS Helper / Termux fallback) + fast HAware unblock + temporary grace refresh</text>
 
   <!-- Row 1: Stage 1 -> Stage 2 -> Stage 3 -->
   <rect x="40" y="106" width="320" height="122" rx="12" fill="#131C31" stroke="#3B82F6" stroke-width="2"/>
-  <text x="60" y="134" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#60A5FA">STAGE 1 · TRIGGER (uid=2000)</text>
-  <text x="60" y="162" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Termux + Shizuku (rish)</text>
-  <text x="60" y="186" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• One-tap desktop widget or boot hook</text>
-  <text x="60" y="206" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Stdout marker checks + retry (rtest)</text>
+  <text x="60" y="134" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#60A5FA">STAGE 1 · TRIGGER (Shizuku)</text>
+  <text x="60" y="162" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">ROD GMS Helper / Termux</text>
+  <text x="60" y="186" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Auto-start or one-tap restore</text>
+  <text x="60" y="206" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Direct :34567 after first root</text>
 
   <line x1="360" y1="167" x2="412" y2="167" stroke="#60A5FA" stroke-width="2.5" marker-end="url(#arrowBlue)"/>
 
@@ -37,7 +37,7 @@
   <text x="820" y="134" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#FCD34D">STAGE 3 · SYSTEMLESS MOUNT</text>
   <text x="820" y="162" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Bind-Mount gms_sys Mirror</text>
   <text x="820" y="186" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Overlays /system/priv-app &amp; permissions</text>
-  <text x="820" y="206" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• GMS 26.44.32 + official Play (e3ca78d8)</text>
+  <text x="820" y="206" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• GMS 26.48.63 / Play 54.8.12 (tested)</text>
 
   <!-- Vertical connector Stage 3 -> Stage 4 -->
   <path d="M 960 228 L 960 264 L 200 264 L 200 292" fill="none" stroke="#FBBF24" stroke-width="2.5" marker-end="url(#arrowAmber)"/>
@@ -46,28 +46,28 @@
   <rect x="40" y="300" width="320" height="126" rx="12" fill="#131C31" stroke="#F59E0B" stroke-width="2"/>
   <text x="60" y="328" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#FCD34D">STAGE 4 · FRAMEWORK RESCAN</text>
   <text x="60" y="356" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">post_rescan.sh (PID 1 Cgroups)</text>
-  <text x="60" y="380" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Moves to /sys/fs/cgroup/cgroup.procs</text>
-  <text x="60" y="400" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Runs pkill -9 system_server &amp; waits ready</text>
+  <text x="60" y="380" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Lock + mount verify; x1 system_server restart</text>
+  <text x="60" y="400" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Restores cached Play splits offline</text>
 
   <line x1="360" y1="363" x2="412" y2="363" stroke="#34D399" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
 
   <rect x="420" y="300" width="320" height="126" rx="12" fill="#131C31" stroke="#10B981" stroke-width="2"/>
-  <text x="440" y="328" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#6EE7B7">STAGE 5 · HAWARE UNBLOCK</text>
+  <text x="440" y="328" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#6EE7B7">STAGE 5 · NETWORK + GRACE</text>
   <text x="440" y="356" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">HonorNetworkControl (u:r:shell:s0)</text>
-  <text x="440" y="380" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• suid 1000 -&gt; netpolicy:1002 (allow)</text>
-  <text x="440" y="400" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• uid=0 -&gt; network_management:1111 (allow)</text>
+  <text x="440" y="380" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• HAware allow: netpolicy:1002 + packets:1111</text>
+  <text x="440" y="400" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Rotate GSF ID if grace invalid / &lt;6h</text>
 
   <line x1="740" y1="363" x2="792" y2="363" stroke="#34D399" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
 
   <rect x="800" y="300" width="320" height="126" rx="12" fill="#131C31" stroke="#10B981" stroke-width="2"/>
-  <text x="820" y="328" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#6EE7B7">STAGE 6 · PERMS &amp; HARDENING</text>
+  <text x="820" y="328" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#6EE7B7">STAGE 6 · PERMS &amp; PLAY</text>
   <text x="820" y="356" font-family="-apple-system, sans-serif" font-size="17" font-weight="700" fill="#F8FAFC">Play Ready + Port Firewall</text>
-  <text x="820" y="380" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• pm grant + deviceidle whitelist (FGS)</text>
-  <text x="820" y="400" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• iptables drops non-lo ingress on :34567</text>
+  <text x="820" y="380" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Runtime perms + deviceidle whitelist (FGS)</text>
+  <text x="820" y="400" font-family="-apple-system, sans-serif" font-size="13" fill="#CBD5E1">• Verified IPv4/IPv6 :34567 loopback-only</text>
 
   <!-- Safety footer bar -->
   <rect x="40" y="454" width="1080" height="58" rx="10" fill="#1E1B2E" stroke="#F43F5E" stroke-width="1.5"/>
   <text x="62" y="480" font-family="-apple-system, sans-serif" font-size="14" font-weight="700" fill="#FDA4AF">SAFETY INVARIANTS:</text>
   <text x="228" y="480" font-family="-apple-system, sans-serif" font-size="13.5" fill="#FFE4E6">Never kill -9 gl_sdy (triggers UAF panic). Never run setenforce 1 while gms_sys (shell_data_file) is mounted.</text>
-  <text x="62" y="501" font-family="ui-monospace, Menlo, monospace" font-size="12.5" fill="#94A3B8">Fast runtime re-unblock when already mounted: gms --unblock jumps Stage 2 -&gt; Stage 5 without restarting system_server.</text>
+  <text x="62" y="501" font-family="ui-monospace, Menlo, monospace" font-size="12.5" fill="#94A3B8">Fast re-unblock: Allow Network Only skips Stage 4. Temporary grace is NOT Play Protect certification.</text>
 </svg>

@@ -2,6 +2,7 @@ dist/
 app/build/
 app/.deps/
 *.apk
+*.idsig
 *.zip
 *.tar.gz
 *.log

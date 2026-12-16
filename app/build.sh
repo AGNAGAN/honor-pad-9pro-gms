@@ -21,10 +21,9 @@ mkdir -p "$DEPS_DIR" "$OUT_DIR"
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"/{gen,obj,dex,assets,res_flat,apk}
 
-# Ensure device binaries (`suid`, `network-control.dex`) are built first
-if [ ! -s "$OUT_DIR/suid" ] || [ ! -s "$OUT_DIR/network-control.dex" ]; then
-  "$ROOT_DIR/tools/build.sh"
-fi
+# Always rebuild device helpers first so APKs never embed stale `suid` / `network-control.dex`.
+echo "[*] Rebuilding device helpers (suid + network-control.dex)..."
+"$ROOT_DIR/tools/build.sh"
 
 # Download Shizuku 13.1.5 AARs if not cached
 for pkg in aidl shared api provider; do
@@ -72,16 +71,17 @@ echo "[*] Compiling Android resources (aapt2)..."
 
 echo "[*] Compiling Java sources..."
 SHIZUKU_CP="$DEPS_DIR/aidl.jar:$DEPS_DIR/shared.jar:$DEPS_DIR/api.jar:$DEPS_DIR/provider.jar"
-find "$APP_DIR/src" "$WORK_DIR/gen" -name "*.java" > "$WORK_DIR/sources.txt"
+mapfile -t JAVA_SOURCES < <(find "$APP_DIR/src" "$WORK_DIR/gen" -name "*.java" -print | LC_ALL=C sort)
 javac --release 17 -encoding UTF-8 \
   -classpath "$PLATFORM_JAR:$SHIZUKU_CP" \
   -d "$WORK_DIR/obj" \
-  @"$WORK_DIR/sources.txt"
+  "${JAVA_SOURCES[@]}"
 
 echo "[*] Converting bytecode to DEX (d8)..."
+mapfile -t COMPILED_CLASSES < <(find "$WORK_DIR/obj" -name "*.class" -print | LC_ALL=C sort)
 "$BUILD_TOOLS/d8" --min-api 28 --lib "$PLATFORM_JAR" \
   --output "$WORK_DIR/dex" \
-  $(find "$WORK_DIR/obj" -name "*.class") \
+  "${COMPILED_CLASSES[@]}" \
   "$DEPS_DIR/aidl.jar" "$DEPS_DIR/shared.jar" "$DEPS_DIR/api.jar" "$DEPS_DIR/provider.jar"
 
 echo "[*] Packaging & signing APK..."

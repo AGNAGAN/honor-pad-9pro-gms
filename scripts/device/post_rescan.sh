@@ -10,6 +10,7 @@
 #    immediate access denials in system_server/installd/zygote and triggers a device reboot.
 
 export PATH=/system/bin:/system/xbin:/product/bin:/vendor/bin
+umask 022
 
 move_to_root_cgroup() {
   local pid="$1"
@@ -21,14 +22,12 @@ move_to_root_cgroup() {
 }
 
 harden_port_34567() {
-  if command -v iptables >/dev/null 2>&1; then
-    iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
-      || iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
-    ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
-      || ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
-    return 0
-  fi
-  return 1
+  iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+    || iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
+  ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+    || ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
+  iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+    && ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null
 }
 
 move_to_root_cgroup "$$"
@@ -37,9 +36,9 @@ for glp in $(pidof gl_sdy 2>/dev/null); do
 done
 harden_port_34567 >/dev/null 2>&1 || true
 
-# M7 v3: Distinguish standalone (no args OR arg=none) from App call (arg=activity).
-# $# = 0 means bare call (standalone); $1 = "none" means root-on.sh (standalone).
-# App callers pass activity name as $1 and already hold LOCK.
+# M7 v3: Distinguish standalone (no args OR arg=none) from App/root-on caller handoff (arg=activity).
+# $# = 0 means bare call (standalone); $1 = "none" means root-on.sh standalone.
+# App/root-on callers that already hold the lease must pass LOCK_HELD=1 + LOCK_TOKEN=<token>.
 if [ $# -eq 0 ] || [ "${1:-}" = "none" ]; then
   STANDALONE=1
 else
@@ -50,28 +49,14 @@ LOG=/data/local/tmp/post_rescan.log
 HIST=/data/local/tmp/rodgms_history.log
 STATE=/data/local/tmp/gms_restore.state
 LOCK=/data/local/tmp/gms_restore.lock
-
-# M7: Standalone must create lock (atomic mkdir); App callers already hold LOCK.
-SELF_LOCK=0
-LOCK_TOKEN=""
+LOCK_GUARD="$LOCK.guard"
+LOCK_STALE_SECONDS=180
+LOCK_RESULT=""
+LOCK_HEARTBEAT_PID=""
 if [ "$STANDALONE" -eq 1 ]; then
-  if mkdir "$LOCK" 2>/dev/null; then
-    SELF_LOCK=1
-    # M7 v4: Write ts + token so App-side stale detection and ownership check work.
-    date +%s > "$LOCK/ts" 2>/dev/null || true
-    LOCK_TOKEN="post_rescan_$$_$(date +%s)"
-    echo "$LOCK_TOKEN" > "$LOCK/token" 2>/dev/null || true
-  else
-    echo "POST_RESCAN_LOCK_BUSY — another standalone instance running, aborting" >&2
-    exit 1
-  fi
-fi
-# M7 v4: Only release lock if we still own it (token matches).
-trap 'if [ "$SELF_LOCK" -eq 1 ] && [ -f "$LOCK/token" ] && [ "$(cat "$LOCK/token" 2>/dev/null)" = "$LOCK_TOKEN" ]; then rm -rf "$LOCK"; fi' EXIT
-
-rm -f /data/local/tmp/gms_net.state 2>/dev/null || true
-if [ -f "$LOG" ]; then
-  cp -f "$LOG" "$LOG.prev" 2>/dev/null || true
+  LOCK_TOKEN=""
+else
+  LOCK_TOKEN="${LOCK_TOKEN:-}"
 fi
 
 set_state() {
@@ -79,13 +64,215 @@ set_state() {
   chmod 644 "$STATE" 2>/dev/null || true
 }
 
+# Unified lock protocol: atomic guard-serialized mkdir, token ownership, 180s lease,
+# heartbeat refresh (15s), token-checked release. Never remove a lock owned by
+# another token; stale leases are only replaced while holding the short guard.
+lock_acquire() {
+  _token="$1"
+  LOCK_RESULT="BUSY"
+  _i=0
+  while [ "$_i" -lt 5 ]; do
+    _i=$((_i + 1))
+    if mkdir "$LOCK_GUARD" 2>/dev/null; then
+      chown 2000:2000 "$LOCK_GUARD" 2>/dev/null || true
+      chmod 700 "$LOCK_GUARD" 2>/dev/null || true
+      _guard_ok=0
+      if printf '%s\n' "$_token" > "$LOCK_GUARD/token" 2>/dev/null; then
+        _gnow_w=$(date +%s 2>/dev/null || echo 0)
+        if printf '%s\n' "$_gnow_w" > "$LOCK_GUARD/ts.tmp.$$" 2>/dev/null \
+           && mv -f "$LOCK_GUARD/ts.tmp.$$" "$LOCK_GUARD/ts" 2>/dev/null; then
+          chmod 644 "$LOCK_GUARD/token" "$LOCK_GUARD/ts" 2>/dev/null || true
+          [ "$(cat "$LOCK_GUARD/token" 2>/dev/null || echo '')" = "$_token" ] && _guard_ok=1
+        else
+          rm -f "$LOCK_GUARD/ts.tmp.$$" 2>/dev/null || true
+        fi
+      fi
+      if [ "$_guard_ok" -ne 1 ]; then
+        rmdir "$LOCK_GUARD" 2>/dev/null || rm -rf "$LOCK_GUARD" 2>/dev/null || true
+        sleep 1
+        continue
+      fi
+      if [ -d "$LOCK" ]; then
+        _cur=$(cat "$LOCK/token" 2>/dev/null || echo "")
+        _ts=$(cat "$LOCK/ts" 2>/dev/null || echo 0)
+        case "$_ts" in ''|*[!0-9]*) _ts=0 ;; esac
+        _now=$(date +%s 2>/dev/null || echo 0)
+        if [ "$_cur" = "$_token" ]; then
+          _now=$(date +%s 2>/dev/null || echo 0)
+          if printf '%s\n' "$_now" > "$LOCK/ts.tmp.$$" 2>/dev/null; then
+            chmod 644 "$LOCK/ts.tmp.$$" 2>/dev/null || true
+            mv -f "$LOCK/ts.tmp.$$" "$LOCK/ts" 2>/dev/null \
+              || rm -f "$LOCK/ts.tmp.$$" 2>/dev/null || true
+          fi
+          LOCK_RESULT="LOCKED_SAME"
+        elif [ $((_now - _ts)) -lt "$LOCK_STALE_SECONDS" ]; then
+          LOCK_RESULT="BUSY"
+        else
+          rm -rf "$LOCK" 2>/dev/null || true
+          if mkdir "$LOCK" 2>/dev/null; then
+            chown 2000:2000 "$LOCK" 2>/dev/null || true
+            chmod 700 "$LOCK" 2>/dev/null || true
+            _now=$(date +%s 2>/dev/null || echo 0)
+            if printf '%s\n' "$_token" > "$LOCK/token" 2>/dev/null \
+               && printf '%s\n' "$_now" > "$LOCK/ts.tmp.$$" 2>/dev/null \
+               && mv -f "$LOCK/ts.tmp.$$" "$LOCK/ts" 2>/dev/null; then
+              chmod 644 "$LOCK/token" "$LOCK/ts" 2>/dev/null || true
+              LOCK_RESULT="LOCKED_STALE"
+            else
+              rm -f "$LOCK/ts.tmp.$$" 2>/dev/null || true
+              rm -rf "$LOCK" 2>/dev/null || true
+              LOCK_RESULT="BUSY"
+            fi
+          else
+            LOCK_RESULT="BUSY"
+          fi
+        fi
+      else
+        if mkdir "$LOCK" 2>/dev/null; then
+          chown 2000:2000 "$LOCK" 2>/dev/null || true
+          chmod 700 "$LOCK" 2>/dev/null || true
+          _now=$(date +%s 2>/dev/null || echo 0)
+          if printf '%s\n' "$_token" > "$LOCK/token" 2>/dev/null \
+             && printf '%s\n' "$_now" > "$LOCK/ts.tmp.$$" 2>/dev/null \
+             && mv -f "$LOCK/ts.tmp.$$" "$LOCK/ts" 2>/dev/null; then
+            chmod 644 "$LOCK/token" "$LOCK/ts" 2>/dev/null || true
+            LOCK_RESULT="LOCKED"
+          else
+            rm -f "$LOCK/ts.tmp.$$" 2>/dev/null || true
+            rm -rf "$LOCK" 2>/dev/null || true
+            LOCK_RESULT="BUSY"
+          fi
+        else
+          LOCK_RESULT="BUSY"
+        fi
+      fi
+      rmdir "$LOCK_GUARD" 2>/dev/null || true
+      break
+    else
+      _gts_raw=$(cat "$LOCK_GUARD/ts" 2>/dev/null || true)
+      case "$_gts_raw" in ''|*[!0-9]*) _gts=0 ;; *) _gts=$_gts_raw ;; esac
+      _gmtime=$(stat -c %Y "$LOCK_GUARD" 2>/dev/null || echo 0)
+      case "$_gmtime" in ''|*[!0-9]*) _gmtime=0 ;; esac
+      [ "$_gts" -gt 0 ] || _gts=$_gmtime
+      _gtok=$(cat "$LOCK_GUARD/token" 2>/dev/null || true)
+      _gnow=$(date +%s 2>/dev/null || echo 0)
+      if [ "$_gts" -gt 0 ] && [ $((_gnow - _gts)) -ge 30 ]; then
+        _tomb="$LOCK_GUARD.reap.$$"
+        if mv "$LOCK_GUARD" "$_tomb" 2>/dev/null; then
+          _moved_tok=$(cat "$_tomb/token" 2>/dev/null || true)
+          _moved_ts_raw=$(cat "$_tomb/ts" 2>/dev/null || true)
+          _moved_mtime=$(stat -c %Y "$_tomb" 2>/dev/null || echo 0)
+          case "$_moved_mtime" in ''|*[!0-9]*) _moved_mtime=0 ;; esac
+          if [ "$_moved_tok" = "$_gtok" ] && [ "$_moved_ts_raw" = "$_gts_raw" ] \
+             && [ "$_moved_mtime" = "$_gmtime" ]; then
+            rm -rf "$_tomb" 2>/dev/null || true
+          else
+            if [ ! -e "$LOCK_GUARD" ]; then
+              mv "$_tomb" "$LOCK_GUARD" 2>/dev/null || rm -rf "$_tomb" 2>/dev/null || true
+            else
+              rm -rf "$_tomb" 2>/dev/null || true
+            fi
+          fi
+        fi
+      fi
+      sleep 1
+    fi
+  done
+  [ "$LOCK_RESULT" != "BUSY" ]
+}
+
+lock_heartbeat_start() {
+  [ -n "${LOCK_TOKEN:-}" ] || return 0
+  (
+    while :; do
+      sleep 15
+      [ -d "$LOCK" ] || exit 0
+      _hb_tok=$(cat "$LOCK/token" 2>/dev/null || echo "")
+      [ "$_hb_tok" = "$LOCK_TOKEN" ] || exit 0
+      _hb_ts=$(date +%s 2>/dev/null || echo 0)
+      if printf '%s\n' "$_hb_ts" > "$LOCK/ts.hb.$$" 2>/dev/null; then
+        chmod 644 "$LOCK/ts.hb.$$" 2>/dev/null || true
+        mv -f "$LOCK/ts.hb.$$" "$LOCK/ts" 2>/dev/null || rm -f "$LOCK/ts.hb.$$" 2>/dev/null || true
+      fi
+    done
+  ) >/dev/null 2>&1 &
+  LOCK_HEARTBEAT_PID=$!
+}
+
+lock_touch() {
+  [ -n "${LOCK_TOKEN:-}" ] || return 1
+  [ -d "$LOCK" ] || return 1
+  [ "$(cat "$LOCK/token" 2>/dev/null)" = "$LOCK_TOKEN" ] || return 1
+  if printf '%s\n' "$(date +%s 2>/dev/null || echo 0)" > "$LOCK/ts.tmp.$$" 2>/dev/null \
+     && chmod 644 "$LOCK/ts.tmp.$$" 2>/dev/null \
+     && mv -f "$LOCK/ts.tmp.$$" "$LOCK/ts" 2>/dev/null; then
+    :
+  else
+    rm -f "$LOCK/ts.tmp.$$" 2>/dev/null || true
+    return 1
+  fi
+}
+
+lock_release() {
+  [ -n "${LOCK_TOKEN:-}" ] || return 1
+  [ -d "$LOCK" ] || return 0
+  [ "$(cat "$LOCK/token" 2>/dev/null)" = "$LOCK_TOKEN" ] || return 1
+  rm -rf "$LOCK" 2>/dev/null || return 1
+}
+
+lock_cleanup() {
+  if [ -n "${LOCK_HEARTBEAT_PID:-}" ]; then
+    kill "$LOCK_HEARTBEAT_PID" 2>/dev/null || true
+    LOCK_HEARTBEAT_PID=""
+  fi
+  lock_release || true
+}
+
+if [ -f "$LOG" ]; then
+  cp -f "$LOG" "$LOG.prev" 2>/dev/null || true
+fi
+echo "=== POST_RESCAN START $(date) (pid=$$) ===" > "$LOG"
+chmod 644 "$LOG" 2>/dev/null || true
+
+if [ "${LOCK_HELD:-0}" = "1" ]; then
+  if [ -z "${LOCK_TOKEN:-}" ] || [ ! -d "$LOCK" ] \
+     || [ ! -f "$LOCK/token" ] \
+     || [ "$(cat "$LOCK/token" 2>/dev/null)" != "$LOCK_TOKEN" ]; then
+    echo "LOCK_MISSING (caller did not hold matching lease)" >> "$LOG"
+    set_state "FAILED"
+    echo "=== POST_RESCAN_FAILED $(date) (lease mismatch) ===" >> "$LOG"
+    exit 1
+  fi
+  echo "LOCK_REUSED_BY_CALLER" >> "$LOG"
+  LOCK_RESULT="LOCKED_SAME"
+else
+  LOCK_TOKEN="post_rescan_$$_$(date +%s)_$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -cd '0-9a-fA-F')"
+  if ! lock_acquire "$LOCK_TOKEN"; then
+    echo "LOCK_BUSY" >> "$LOG"
+    exit 1
+  fi
+  if [ "$LOCK_RESULT" = "LOCKED_STALE" ]; then
+    echo "LOCK_ACQUIRED_STALE" >> "$LOG"
+  else
+    echo "LOCK_ACQUIRED" >> "$LOG"
+  fi
+fi
+lock_heartbeat_start
+trap 'lock_cleanup' EXIT
+
+rm -f /data/local/tmp/gms_net.state 2>/dev/null || true
+set_state "RESCANNING"
+if [ ! -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] \
+   || [ ! -f /system/etc/permissions/privapp-permissions-google.xml ]; then
+  echo "MOUNT_NOT_ACTIVE aborting before system_server restart" >> "$LOG"
+  set_state "FAILED"
+  echo "=== POST_RESCAN_FAILED $(date) (mount missing) ===" >> "$LOG"
+  exit 1
+fi
+
 as_shell() {
   (echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null; exec /data/local/tmp/suid 2000 2000 "$@")
 }
-
-echo "=== POST_RESCAN START $(date) (pid=$$) ===" > "$LOG"
-chmod 644 "$LOG" 2>/dev/null || true
-set_state "RESCANNING"
 
 pkill -9 system_server
 
@@ -199,17 +386,25 @@ fi
 
 set_state "UNBLOCKING"
 UNBLOCK_OK=0
-if /system/bin/sh /data/local/tmp/unblock_gms.sh >> "$LOG" 2>&1; then
+if LOCK_TOKEN="$LOCK_TOKEN" /system/bin/sh /data/local/tmp/unblock_gms.sh >> "$LOG" 2>&1; then
   UNBLOCK_OK=1
 fi
 
 set_state "PERMS"
 as_shell /system/bin/sh /data/local/tmp/grant_perms_shell.sh >> "$LOG" 2>&1 || true
 
-harden_port_34567 && echo "PORT_34567_LOOPBACK_ONLY" >> "$LOG"
+if harden_port_34567; then
+  echo "PORT_34567_LOOPBACK_ONLY" >> "$LOG"
+else
+  echo "PORT_34567_HARDEN_FAILED" >> "$LOG"
+fi
 
 echo "SELINUX=$(getenforce 2>/dev/null)" >> "$LOG"
-echo "=== POST_RESCAN_DONE $(date) ===" >> "$LOG"
+if [ "$UNBLOCK_OK" -eq 1 ]; then
+  echo "=== POST_RESCAN_DONE $(date) ===" >> "$LOG"
+else
+  echo "=== POST_RESCAN_FAILED $(date) ===" >> "$LOG"
+fi
 {
   printf "[%s] POST_RESCAN unblock_ok=%s selinux=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$UNBLOCK_OK" "$(getenforce 2>/dev/null)"
 } >> "$HIST" 2>/dev/null || true
@@ -219,8 +414,7 @@ if [ "$UNBLOCK_OK" -eq 1 ]; then
 else
   set_state "FAILED"
 fi
-# M7 v5: Lock cleanup handled by trap (with token ownership check).
-# Do NOT unconditionally rm -rf here — would delete a lock taken over by another instance.
+lock_cleanup
 
 if [ "$UNBLOCK_OK" -eq 1 ]; then
   rm -f /data/local/tmp/rod_needs_review.flag

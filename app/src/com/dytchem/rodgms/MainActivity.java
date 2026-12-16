@@ -21,6 +21,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.RemoteException;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -99,7 +100,11 @@ public class MainActivity extends Activity {
     private boolean pullingShizukuBinder = false;
     private long lastBinderRequestBroadcastMs = 0L;
     private final Runnable shizukuWaitPollRunnable = () -> {
-        if (isForeground && !busy && !directRootActive && !Shizuku.pingBinder()) {
+        if (!isForeground || busy || directRootActive) return;
+        boolean binderAlive = Shizuku.pingBinder();
+        boolean bindTimedOut = worker == null && bindingService && bindingStartedAtMs > 0L
+                && System.currentTimeMillis() - bindingStartedAtMs > 5000L;
+        if (!binderAlive || bindTimedOut) {
             probeChannelAndRefresh();
         }
     };
@@ -221,7 +226,11 @@ public class MainActivity extends Activity {
                         });
                     }
                 } catch (Exception ignored) {
-                    ui.postDelayed(progressPollRunnable, 1500);
+                    ui.post(() -> {
+                        if (isForeground && !isFinishing() && !isDestroyed()) {
+                            ui.postDelayed(progressPollRunnable, 1500);
+                        }
+                    });
                 }
             }).start();
         }
@@ -239,6 +248,7 @@ public class MainActivity extends Activity {
         public void onServiceConnected(ComponentName name, IBinder service) {
             bindingService = false;
             bindingStartedAtMs = 0L;
+            ui.removeCallbacks(shizukuWaitPollRunnable);
             worker = IShellWorker.Stub.asInterface(service);
             appendLog("已连接 Shizuku ShellWorker (uid=2000)");
             refreshStatus();
@@ -339,7 +349,6 @@ public class MainActivity extends Activity {
         if (intent != null && intent.getBooleanExtra("from_rescan", false)) {
             returnedFromRescan = true;
             recoverySessionActive = true;
-            busy = false;
             if (isForeground) {
                 probeChannelAndRefresh();
             }
@@ -358,7 +367,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         isForeground = false;
+        boolean hadPendingAuto = pendingAutoRunnable != null;
         cancelPendingAuto();
+        if (hadPendingAuto) {
+            // A countdown interrupted by backgrounding must be allowed to arm again on return.
+            autoFlowTriggered = false;
+        }
         ui.removeCallbacks(progressPollRunnable);
         ui.removeCallbacks(shizukuWaitPollRunnable);
         super.onPause();
@@ -374,11 +388,13 @@ public class MainActivity extends Activity {
         Shizuku.removeBinderDeadListener(binderDeadListener);
         Shizuku.removeRequestPermissionResultListener(permListener);
         try {
-            if (worker != null) {
+            if (worker != null || bindingService) {
                 Shizuku.unbindUserService(workerArgs, workerConn, false);
             }
         } catch (Throwable ignored) {
         }
+        worker = null;
+        bindingService = false;
         super.onDestroy();
     }
 
@@ -1045,10 +1061,18 @@ public class MainActivity extends Activity {
             bindingStartedAtMs = System.currentTimeMillis();
             try {
                 Shizuku.bindUserService(workerArgs, workerConn);
+                if (isForeground) {
+                    ui.removeCallbacks(shizukuWaitPollRunnable);
+                    ui.postDelayed(shizukuWaitPollRunnable, 6000L);
+                }
             } catch (Throwable t) {
                 bindingService = false;
                 bindingStartedAtMs = 0L;
                 appendLog("绑定 Shizuku UserService 失败: " + t.getMessage());
+                if (isForeground) {
+                    ui.removeCallbacks(shizukuWaitPollRunnable);
+                    ui.postDelayed(shizukuWaitPollRunnable, 3000L);
+                }
             }
         } else if (worker != null) {
             refreshStatus();
@@ -1077,39 +1101,78 @@ public class MainActivity extends Activity {
         });
         btnSecondary.setEnabled(false);
         btnTertiary.setEnabled(false);
+        btnRotate.setEnabled(false);
     }
 
     private void refreshStatus() {
-        final boolean useDirectRoot = directRootActive || RootBridge.isPortOpen(RootBridge.GL_PORT);
-        final IShellWorker w = worker;
-        if (!useDirectRoot && w == null) {
-            return;
-        }
         if (refreshing) return;
+        final IShellWorker w = worker;
         refreshing = true;
         new Thread(() -> {
+            boolean rootAttempted = false;
+            boolean rootUsed = false;
+            boolean workerAttempted = false;
             try {
-                JSONObject j;
-                if (useDirectRoot) {
-                    j = RootBridge.getStatusDirectRoot(getPackageCodePath(), getPayloadDir());
-                } else {
-                    String jsonStr = w.getStatusJson(getPackageCodePath());
-                    j = new JSONObject(jsonStr);
+                rootAttempted = RootBridge.isPortOpen(RootBridge.GL_PORT);
+                JSONObject status = null;
+                Exception rootError = null;
+                if (rootAttempted) {
+                    try {
+                        status = RootBridge.getStatusDirectRoot(getPackageCodePath(), getPayloadDir());
+                        rootUsed = true;
+                    } catch (Exception e) {
+                        rootError = e;
+                    }
                 }
+                if (status == null && w != null) {
+                    workerAttempted = true;
+                    status = new JSONObject(w.getStatusJson(getPackageCodePath()));
+                }
+                if (status == null) {
+                    if (rootError != null) throw rootError;
+                    throw new IllegalStateException("没有可用的状态通道");
+                }
+                final JSONObject result = status;
+                final boolean direct = rootUsed;
                 ui.post(() -> {
                     refreshing = false;
                     if (isFinishing() || isDestroyed()) return;
-                    applyStatus(j);
+                    directRootActive = direct;
+                    applyStatus(result);
                 });
             } catch (Exception e) {
+                final boolean workerFailed = workerAttempted && e instanceof RemoteException;
                 ui.post(() -> {
                     refreshing = false;
                     if (isFinishing() || isDestroyed()) return;
                     directRootActive = false;
+                    if (workerFailed) {
+                        worker = null;
+                        bindingService = false;
+                        bindingStartedAtMs = 0L;
+                    }
                     appendLog("读取状态失败: " + e.getMessage());
+                    showStatusError(e.getMessage() == null ? "未知错误" : e.getMessage());
                 });
             }
         }).start();
+    }
+
+    private void showStatusError(String message) {
+        cancelPendingAuto();
+        recoverySessionActive = false;
+        setBadge("状态读取失败", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
+        btnPrimary.setEnabled(true);
+        btnPrimary.setBackground(gradientCard("#2563EB", "#1D4ED8", "#60A5FA", 16));
+        btnPrimary.setText("重试状态检查");
+        btnPrimary.setOnClickListener(v -> {
+            cancelPendingAuto();
+            probeChannelAndRefresh();
+        });
+        btnSecondary.setEnabled(false);
+        btnTertiary.setEnabled(false);
+        btnRotate.setEnabled(false);
+        txtHint.setText("状态读取失败：" + message);
     }
 
     private String getAppVersionName() {
@@ -1118,7 +1181,7 @@ public class MainActivity extends Activity {
             if (vn != null && !vn.isEmpty()) return vn;
         } catch (Exception ignored) {
         }
-        return "1.2.5";
+        return "1.2.6";
     }
 
     private static long parseLongSafe(String value, long fallback) {
@@ -1155,6 +1218,12 @@ public class MainActivity extends Activity {
     private void applyStatus(JSONObject j) {
         ui.removeCallbacks(progressPollRunnable);
         ui.removeCallbacks(shizukuWaitPollRunnable);
+        String statusError = j.optString("error", "");
+        if (!statusError.isEmpty()) {
+            appendLog("读取状态失败: " + statusError);
+            showStatusError(statusError);
+            return;
+        }
 
         String channel = j.optString("channel", "shizuku");
         boolean rootOpen = j.optBoolean("rootPortOpen", false);
@@ -1173,10 +1242,10 @@ public class MainActivity extends Activity {
         String uncertStatus = j.optString("uncertifiedStatus", "unknown");
         long uncertExpiryMs = parseLongSafe(j.optString("uncertifiedExpiryMs", "0"), 0L);
         boolean graceValid = "1".equals(uncertStatus)
-                && uncertExpiryMs > System.currentTimeMillis() + GRACE_ROTATE_MARGIN_MS;
+                && uncertExpiryMs >= System.currentTimeMillis() + GRACE_ROTATE_MARGIN_MS;
         currentAndroidId = androidId;
         boolean lockActive = j.optBoolean("lockActive", false);
-        boolean compatOk = j.optBoolean("compatOk", true);
+        boolean compatOk = j.optBoolean("compatOk", false);
         String state = j.optString("restoreState", "");
         String postTail = j.optString("postLogTail", "");
         String model = j.optString("model", "");
@@ -1328,24 +1397,26 @@ public class MainActivity extends Activity {
                 btnPrimary.setBackground(gradientCard("#D97706", "#B45309", "#F59E0B", 16));
                 if (!autoFlowTriggered && isForeground) {
                     autoFlowTriggered = true;
-                    txtHint.setText("检测到认证宽限已过期或未生效，2 秒后自动换新 GSF ID（不清数据/账号，点此取消）");
+                    txtHint.setText("检测到认证宽限已过期或未生效，2 秒后自动校验并按需换新 GSF ID（不清数据/账号，点此取消）");
                     btnPrimary.setText("即将自动刷新认证宽限 (点此取消)...");
                     btnPrimary.setOnClickListener(v -> {
                         cancelPendingAuto();
                         btnPrimary.setText("一键刷新认证宽限");
                         btnPrimary.setOnClickListener(vv -> triggerAction("unblock_only",
-                                "检测到未认证，正在换新 GSF ID 并重新 Checkin..."));
+                                "检测到未认证，正在校验并按需换新 GSF ID、重新 Checkin..."));
                         txtHint.setText("已取消自动刷新，可随时点击按钮刷新认证宽限");
                     });
                     scheduleAutoAction("即将自动换新 GSF ID (点此取消)...", 1800,
-                            () -> triggerAction("unblock_only", "认证宽限失效，自动换新 GSF ID 并重新 Checkin..."));
+                            () -> triggerAction("unblock_only", "认证宽限失效，自动校验并按需换新 GSF ID 并重新 Checkin..."));
                 } else {
                     btnPrimary.setText("一键刷新认证宽限");
                     btnPrimary.setOnClickListener(v -> triggerAction("unblock_only",
-                            "检测到未认证，正在换新 GSF ID 并重新 Checkin..."));
-                    txtHint.setText("点击按钮自动换新 GSF ID 并重新 Checkin，获取约 25 小时认证宽限（不清数据/账号）");
+                            "检测到未认证，正在校验并按需换新 GSF ID、重新 Checkin..."));
+                    txtHint.setText("点击按钮自动校验并按需换新 GSF ID 并重新 Checkin，获取约 25 小时认证宽限（不清数据/账号）");
                 }
             } else {
+                // Re-arm auto refresh for the next expiry while this Activity stays alive.
+                autoFlowTriggered = false;
                 setBadge("Google Play 可用 · 临时宽限", pal.okBg, pal.okStroke, pal.okFg, pal.okDot);
                 if (recoverySessionActive) {
                     updateProgressState("DONE", false);
@@ -1400,12 +1471,7 @@ public class MainActivity extends Activity {
     private void triggerAction(String action, String startMsg) {
         if (busy) return;
         cancelPendingAuto();
-        final boolean useDirectRoot = directRootActive || RootBridge.isPortOpen(RootBridge.GL_PORT);
         final IShellWorker w = worker;
-        if (!useDirectRoot && w == null) {
-            appendLog("通道未就绪，请先刷新或启动 Shizuku");
-            return;
-        }
         busy = true;
         if ("restore_full".equals(action)) {
             recoverySessionActive = true;
@@ -1422,10 +1488,16 @@ public class MainActivity extends Activity {
         appendLog(startMsg);
 
         new Thread(() -> {
+            final boolean rootNow = RootBridge.isPortOpen(RootBridge.GL_PORT);
             try {
-                String res = useDirectRoot
-                        ? RootBridge.runActionDirectRoot(action, getPackageCodePath(), getPayloadDir())
-                        : w.runAction(action, getPackageCodePath());
+                String res;
+                if (rootNow) {
+                    res = RootBridge.runActionDirectRoot(action, getPackageCodePath(), getPayloadDir());
+                } else if (w != null) {
+                    res = w.runAction(action, getPackageCodePath());
+                } else {
+                    res = "ERR: 控制通道未就绪，请先启动 Shizuku 或刷新状态";
+                }
                 final String safeRes = (res == null) ? "" : res.trim();
                 ui.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
@@ -1450,6 +1522,8 @@ public class MainActivity extends Activity {
                         btnSecondary.setEnabled(true);
                         btnTertiary.setEnabled(true);
                         btnRotate.setEnabled(true);
+                        autoPlayLaunchScheduled = false;
+                        probeChannelAndRefresh();
                     } else {
                         probeChannelAndRefresh();
                     }
@@ -1458,6 +1532,18 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     busy = false;
+                    recoverySessionActive = false;
+                    autoPlayLaunchScheduled = false;
+                    if (!rootNow && w != null && e instanceof RemoteException) {
+                        worker = null;
+                        bindingService = false;
+                        bindingStartedAtMs = 0L;
+                    }
+                    updateProgressState("FAILED", false);
+                    setBadge("操作未完成 · 请查看日志", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
+                    btnPrimary.setEnabled(true);
+                    btnSecondary.setEnabled(true);
+                    btnTertiary.setEnabled(true);
                     btnRotate.setEnabled(true);
                     String msg = e.getMessage();
                     if (e instanceof android.os.DeadObjectException
@@ -1465,9 +1551,11 @@ public class MainActivity extends Activity {
                             || msg != null && msg.contains("SocketTimeout")) {
                         appendLog("连接重置（若桌面正在重载属正常现象）: " + msg);
                     } else {
-                        appendLog("操作异常: " + msg);
+                        appendLog("操作失败（若桌面正在重载属正常现象）: " + msg);
                     }
-                    probeChannelAndRefresh();
+                    if (isForeground) {
+                        probeChannelAndRefresh();
+                    }
                 });
             }
         }).start();
