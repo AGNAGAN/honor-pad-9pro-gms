@@ -182,6 +182,7 @@
 
 ## 致谢与上游项目引用
 
+- **本方案基础（原项目）**：[`Dytchem/honor-pad-v8pro-gms`](https://github.com/Dytchem/honor-pad-v8pro-gms) —— 原生 GMS 挂载与 HAware 放行的完整方案、ROD GMS 助手 App 与全部恢复脚本均源自该项目；本仓库在其基础上适配 **ROD-W19（荣耀平板 9 Pro 柔光版）**，并补全 boot 剪枝下的账号/数据持久化（应用数据还原、accounts 框架 down 窗口还原、`snapshot_account` 离线快照）与就绪门控等适配（见 [`docs/W19_ADAPTATION_REPORT.md`](docs/W19_ADAPTATION_REPORT.md)）。
 - **临时内核提权 (`CVE-2026-43499`)**：[`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) —— 提供面向 `ROD-W19` 同构内核的 `mtk-SDY-AN00_8.0.0.220` 偏移表与 `SLIDE_MCAST_SHIFT=15 / SLIDE_MCAST_OPT=44` 参数。
 - **MagicOS HAware 断网解除方法**：[`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms) —— 首发逆向出 MagicOS `netpolicy` (`1002`/`1003`/`1004`) 与 `network_management` (`1111`) 单 UID 放行接口。
 - **无 Root 系统命令通道**：[`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) —— 提供稳定的 Android `uid=2000` Binder API 与 `UserService` 机制。
