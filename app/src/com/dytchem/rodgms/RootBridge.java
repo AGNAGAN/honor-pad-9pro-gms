@@ -46,6 +46,7 @@ final class RootBridge {
             "suid",
             "network-control.dex",
             "unblock_gms.sh",
+            "gsf_rotate.sh",
             "grant_perms_shell.sh",
             "post_rescan.sh",
             "gl_sdy"
@@ -158,6 +159,7 @@ final class RootBridge {
         File stampFile = new File(destDir, ".apk_stamp");
         if (stamp.equals(readFileTrim(stampFile.getAbsolutePath()))
                 && new File(destDir, "unblock_gms.sh").isFile()
+                && new File(destDir, "gsf_rotate.sh").isFile()
                 && new File(destDir, "network-control.dex").isFile()) {
             return;
         }
@@ -218,7 +220,7 @@ final class RootBridge {
 
     static String buildRootAssetCopyCmd(File payloadDir) {
         String p = payloadDir.getAbsolutePath();
-        return "for f in suid network-control.dex unblock_gms.sh grant_perms_shell.sh post_rescan.sh; do "
+        return "for f in suid network-control.dex unblock_gms.sh gsf_rotate.sh grant_perms_shell.sh post_rescan.sh; do "
                 + "if [ -s '" + p + "'/\"$f\" ] && ! cmp -s '" + p + "'/\"$f\" '/data/local/tmp/'\"$f\" 2>/dev/null; then "
                 + "cp -f '" + p + "'/\"$f\" '/data/local/tmp/'\"$f.tmp\" && "
                 + "chmod 755 '/data/local/tmp/'\"$f.tmp\" && "
@@ -384,12 +386,15 @@ final class RootBridge {
                 + "zpid=$(pidof zygote64 2>/dev/null | awk '{print $1}'); "
                 + "[ -n \"$zpid\" ] && [ -r \"/proc/$zpid/environ\" ] && _bcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-); "
                 + "[ -n \"$_bcp\" ] && export BOOTCLASSPATH=\"$_bcp\"; "
+                + "[ -n \"$zpid\" ] && [ -r \"/proc/$zpid/environ\" ] && _dbcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^DEX2OATBOOTCLASSPATH=' | cut -d= -f2-); "
+                + "[ -n \"$_dbcp\" ] && export DEX2OATBOOTCLASSPATH=\"$_dbcp\"; "
                 + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null)\n"
                 + "gms_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=true\" && gms_res=1\n"
                 + "play_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=true\" && play_res=1\n"
                 + "gsf_state=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl check-gsf-state 2>/dev/null)\n"
                 + "aid=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^android_id=//p' | head -n 1)\n"
                 + "uncert=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status=//p' | head -n 1)\n"
+                + "uncert_exp=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status_expiration_time_ms=//p' | head -n 1)\n"
                 + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
                 + "echo \"__KV__:mounted=$mounted\"\n"
                 + "echo \"__KV__:gmsVersion=$gms_ver\"\n"
@@ -405,6 +410,7 @@ final class RootBridge {
                 + "echo \"__KV__:playRestricted=$play_res\"\n"
                 + "echo \"__KV__:androidId=${aid:-}\"\n"
                 + "echo \"__KV__:uncertifiedStatus=${uncert:-unknown}\"\n"
+                + "echo \"__KV__:uncertifiedExpiryMs=${uncert_exp:-0}\"\n"
                 + "echo \"__KV__:lockActive=$lock_act\"\n"
                 + "echo \"__KV__:selinux=$(getenforce 2>/dev/null)\"\n"
                 + "echo \"__KV__:kernel=$(uname -r)\"\n"
@@ -473,7 +479,7 @@ final class RootBridge {
                     20000);
             return "SNAPSHOT: " + snap + "\n" + g;
         }
-        if ("unblock_only".equals(action)) {
+        if ("unblock_only".equals(action) || "rotate_grace".equals(action)) {
             String lockRes = sendRootCommand(
                     "if mkdir '" + LOCK_DIR + "' 2>/dev/null; then date +%s > '" + LOCK_DIR + "/ts'; echo LOCKED; "
                             + "else ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); "
@@ -484,7 +490,8 @@ final class RootBridge {
             }
             try {
                 sendRootCommand(sync + "; printf 'STATE=UNBLOCKING\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 10000);
-                String unblockOut = sendRootCommand("sh '" + TMP_DIR + "/unblock_gms.sh'", 45000);
+                String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
+                String unblockOut = sendRootCommand(force + "sh '" + TMP_DIR + "/unblock_gms.sh'", 120000);
                 String permsOut = sendRootCommand(
                         "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
                                 + "/data/local/tmp/suid 2000 2000 /system/bin/sh '" + TMP_DIR + "/grant_perms_shell.sh'",

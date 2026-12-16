@@ -49,6 +49,7 @@ fi
 cp -f "$OUT_DIR/suid" "$WORK_DIR/assets/suid"
 cp -f "$OUT_DIR/network-control.dex" "$WORK_DIR/assets/network-control.dex"
 cp -f "$ROOT_DIR/scripts/device/unblock_gms.sh" "$WORK_DIR/assets/unblock_gms.sh"
+cp -f "$ROOT_DIR/scripts/device/gsf_rotate.sh" "$WORK_DIR/assets/gsf_rotate.sh"
 cp -f "$ROOT_DIR/scripts/device/grant_perms_shell.sh" "$WORK_DIR/assets/grant_perms_shell.sh"
 cp -f "$ROOT_DIR/scripts/device/post_rescan.sh" "$WORK_DIR/assets/post_rescan.sh"
 if [ -n "${GL_SDY:-}" ] && [ -f "$GL_SDY" ]; then
