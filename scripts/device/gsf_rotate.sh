@@ -97,22 +97,28 @@ restore_prev() {
 mkdir -p /data/local/tmp/gms_sys 2>/dev/null || true
 rm -rf "$PREV_DIR" 2>/dev/null || true
 mkdir -p "$PREV_DIR" 2>/dev/null || true
+# M9 v3: Copy each file to temp then atomic mv; verify non-empty result.
+# Any critical file that exists but fails to copy non-empty → abort before remove_identity.
 for f in "$GSERV_DB" "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE" "$GSF_LEGACY_XML" "$GSF_LEGACY_TOKEN"; do
-  [ -f "$f" ] && cp -f "$f" "$PREV_DIR/$(basename "$f")" 2>/dev/null || true
+  [ -f "$f" ] || continue
+  _tmp="$PREV_DIR/$(basename "$f").tmp"
+  _dst="$PREV_DIR/$(basename "$f")"
+  cp -f "$f" "$_tmp" 2>/dev/null || true
+  if [ -s "$_tmp" ]; then
+    mv -f "$_tmp" "$_dst" 2>/dev/null || true
+  fi
 done
 
-# M9: Verify critical identity files were backed up before proceeding.
-# If gservices.db or checkin_id_token failed to copy, abort — old identity would be lost.
-if [ -f "$GSERV_DB" ] && [ ! -f "$PREV_DIR/gservices.db" ]; then
-  echo "GSF_ROTATE_FAILED backup-error=gservices.db not copied"
-  rm -rf "$PREV_DIR" 2>/dev/null || true
-  exit 1
-fi
-if [ -f "$TOKEN_FILE" ] && [ ! -f "$PREV_DIR/checkin_id_token" ]; then
-  echo "GSF_ROTATE_FAILED backup-error=checkin_id_token not copied"
-  rm -rf "$PREV_DIR" 2>/dev/null || true
-  exit 1
-fi
+# M9 v3: Verify critical files were backed up non-empty before proceeding.
+for _check in "$GSERV_DB:$PREV_DIR/gservices.db" "$TOKEN_FILE:$PREV_DIR/checkin_id_token" "$CHECKIN_XML:$PREV_DIR/Checkin.xml"; do
+  _src="${_check%%:*}"
+  _bak="${_check##*:}"
+  if [ -s "$_src" ] && [ ! -s "$_bak" ]; then
+    echo "GSF_ROTATE_FAILED backup-error=$(basename "$_src") not copied non-empty"
+    rm -rf "$PREV_DIR" 2>/dev/null || true
+    exit 1
+  fi
+done
 
 OLD_ID="${GSF_OLD_ID:-}"
 if [ -z "$OLD_ID" ] || [ "$OLD_ID" = "0" ]; then
@@ -198,14 +204,23 @@ stop_apps
 rm -rf "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
 
 mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+# M10: Verify backup writes are non-empty; on failure, report but don't abort
+# (old checkin_backup is still valid — new identity just won't be backed up).
+BACKUP_FAIL=0
 if [ -s "$GSERV_DB" ]; then
-  cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null || true
+  cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null
+  [ -s "$BACKUP_DIR/gservices.db" ] || BACKUP_FAIL=1
 fi
 if [ -s "$TOKEN_FILE" ]; then
-  cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null || true
+  cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null
+  [ -s "$BACKUP_DIR/checkin_id_token" ] || BACKUP_FAIL=1
 fi
 if [ -s "$PSTATE_FILE" ]; then
-  cp -f "$PSTATE_FILE" "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/persistent_state_data_store.pb.tmp" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null || true
+  cp -f "$PSTATE_FILE" "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/persistent_state_data_store.pb.tmp" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null
+  [ -s "$BACKUP_DIR/persistent_state_data_store.pb" ] || BACKUP_FAIL=1
+fi
+if [ "$BACKUP_FAIL" -eq 1 ]; then
+  echo "GSF_ROTATE_WARN backup-write-incomplete — checkin_backup may be stale"
 fi
 
 printf '[%s] GSF_ROTATE old=%s new=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${OLD_ID:-none}" "$NEW_ID" >> "$HIST" 2>/dev/null || true

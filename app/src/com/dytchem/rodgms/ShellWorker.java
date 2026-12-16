@@ -253,6 +253,8 @@ public class ShellWorker extends IShellWorker.Stub {
                 String acctSnap = "";
                 if (RootBridge.isPortOpen(RootBridge.GL_PORT)) {
                     acctSnap = RootBridge.snapshotAccountViaShell(true);
+                } else {
+                    acctSnap = "ACCOUNT_SNAPSHOT_SKIPPED_NO_ROOT_PORT";
                 }
                 String g = RootBridge.execShell("sh '" + RootBridge.TMP_DIR + "/grant_perms_shell.sh'");
                 return "SNAPSHOT: " + snap + "\nACCOUNT_SNAPSHOT: " + acctSnap + "\n" + g;

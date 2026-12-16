@@ -37,17 +37,23 @@ for glp in $(pidof gl_sdy 2>/dev/null); do
 done
 harden_port_34567 >/dev/null 2>&1 || true
 
+# M7 v3: Distinguish standalone (no args OR arg=none) from App call (arg=activity).
+# $# = 0 means bare call (standalone); $1 = "none" means root-on.sh (standalone).
+# App callers pass activity name as $1 and already hold LOCK.
+if [ $# -eq 0 ] || [ "${1:-}" = "none" ]; then
+  STANDALONE=1
+else
+  STANDALONE=0
+fi
 CALLBACK_ACT="${1:-com.dytchem.rodgms/.MainActivity}"
 LOG=/data/local/tmp/post_rescan.log
 HIST=/data/local/tmp/rodgms_history.log
 STATE=/data/local/tmp/gms_restore.state
 LOCK=/data/local/tmp/gms_restore.lock
 
-# M7: Lock ownership. Standalone (arg=none, root-on.sh path) must create lock;
-# App callers (arg=activity) already hold LOCK — skip creation.
+# M7: Standalone must create lock (atomic mkdir); App callers already hold LOCK.
 SELF_LOCK=0
-if [ "${CALLBACK_ACT:-}" = "none" ] || [ -z "${CALLBACK_ACT:-}" ]; then
-  # Standalone: atomic mkdir; abort if another instance holds it.
+if [ "$STANDALONE" -eq 1 ]; then
   if mkdir "$LOCK" 2>/dev/null; then
     SELF_LOCK=1
   else

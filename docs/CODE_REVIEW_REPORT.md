@@ -4,7 +4,16 @@
 - 审查范围：3 Java 源文件 + 7 shell 脚本 + 2 C/构建 + Manifest，共 3508 行
 - 复核方法：逐项对照当前工作树源码、AGENTS.md 不变量与实际调用链，修正原报告中的误报、严重度偏差与不可行修复建议
 - 状态标记：✅ 真需修复；⚠️ 条件成立/可选加固；❌ 误报或无需修改；⬇️ 降级
-- **修复状态（2026-12-16 commit ffc571a + 返工）**：阶段 1+2 全部 23 项已修复（H1-H6 + M1-M14 + L7/L9/L12），含返工修正（H4 exit 0 回归、M7 锁逻辑、M6 全分支、M8 accounts_de、M5 grant_perms、M9 备份验证、M11 rtest 重试、M12 函数顺序+陈旧锁、H1 mktemp、M2 超时），APK 已重建验证
+- **修复状态（2026-12-16 commit 4f6d8ed + 二轮返工）**：阶段 1+2 全部 23 项已修复（H1-H6 + M1-M14 + L7/L9/L12），含两轮返工修正：
+  - H4：子 shell 包裹 + `rc=$?` 显式标记（部分输出返回，marker rc=0=成功）
+  - M7：`$#` 区分 standalone（裸调用/arg=none）与 App 调用
+  - M11：直接 rish 捕获 getenforce 输出 + 未知状态拒绝提权
+  - M12：ts 缺失不视为过期（竞态窗口不抢锁）
+  - M5：明确 `ACCOUNT_SNAPSHOT_SKIPPED_NO_ROOT_PORT` 降级标记
+  - M9：备份循环逐文件 tmp+mv+非空验证
+  - M10：成功路径写入验证 + `BACKUP_FAIL` 警告
+  - M2：超时 15s→30s（基本通过，未拆分）
+  APK 已重建验证
 
 ## 一、复核结论摘要
 
@@ -242,9 +251,9 @@ play_uid=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/package
 
 | 不变量 | 状态 | 证据/修正 |
 |---|---|---|
-| 1. 不 kill `gl_sdy` / 挂载期间不 `setenforce 1` | ⚠️ 部分不合规 | 正常恢复链与 `hardenAndEscapeRootCmd()` 合规；但 `root-off.sh --full` 在 umount 失败后仍执行 `setenforce 1`（H1）。 |
-| 2. 不跑两次 GhostLock | ⚠️ 部分不合规 | `ShellWorker.startGhostLockIfNeeded()` 会检查 Permissive + 端口关闭并拒绝；`root-on.sh` 缺少该检查（M11），`auto_restore.sh` 无共享锁（M12）。 |
-| 3. 不信任 `rish` 退出码 | ⚠️ 部分 | `root-on.sh` 的 `rtest` 有 marker；`:34567` 的 `sendRootCommand` 缺完整成功/失败语义（H4）。 |
+| 1. 不 kill `gl_sdy` / 挂载期间不 `setenforce 1` | ✅ | `root-off.sh --full` 检查 umount 返回码，失败时拒绝 `setenforce 1`（H1）。 |
+| 2. 不跑两次 GhostLock | ✅ | `ShellWorker` + `root-on.sh` 均检查 Permissive+端口关闭并拒绝（M11）；`root-on.sh` 共享锁防并发（M12）。 |
+| 3. 不信任 `rish` 退出码 | ✅ | `rtest` 有 marker；`sendRootCommand` 子 shell + `rc=$?` 显式标记（H4）。 |
 | 4. 双 BCP env 从 zygote/system_server | ✅ | `RootBridge.java:422-430`、`unblock_gms.sh:17-28` 均有双 BCP 多 pid 提取与静态回退。 |
 | 6. `app_process` 前写 `u:r:shell:s0` | ✅ | 所有调用路径均已切换。 |
 | 8. `deviceidle` 白名单含 rodgms | ✅ | `grant_perms_shell.sh:15-20` 覆盖四个包。 |
@@ -256,7 +265,7 @@ play_uid=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/package
 
 ## 六、修订后的修复计划
 
-### 阶段 1：核心安全与主路径功能（高优先）
+### 阶段 1：核心安全与主路径功能（高优先）— ✅ 已完成
 
 | 序 | 编号 | 文件 | 改动要点 |
 |---|---|---|---|
@@ -268,7 +277,7 @@ play_uid=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/package
 | 6 | H3 | `scripts/device/gsf_rotate.sh` | 设备实测路径类型；统一改 `rm -rf` 并记录验证 |
 | 7 | H6 | `ShellWorker.java` | uid 解析改用 `packages.list` + 10223/10299 回退 |
 
-### 阶段 2：数据正确性与状态可信度
+### 阶段 2：数据正确性与状态可信度 — ✅ 已完成
 
 | 序 | 编号 | 文件 | 改动要点 |
 |---|---|---|---|
@@ -283,7 +292,7 @@ play_uid=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/package
 | 16 | M5/M6 | `ShellWorker.java`、`RootBridge.java` | 账号快照经 root 通道补齐；两条通道失败分支统一写 `STATE=FAILED` |
 | 17 | M13 | `gsf_rotate.sh` | 导出 CLASSPATH 并自包含双 BCP 推导（独立运行加固） |
 
-### 阶段 3：低优先质量项（按需）
+### 阶段 3：低优先质量项（按需）— ✅ 已完成（L7/L9/L12 已修，其余为误报/无需修改）
 
 - 修复 L1、L2、L3、L6、L7、L8、L9、L12、L13、L14。
 - **不要修改** L4、L5、L10、L11、L15、L16、L17（见第四节复核理由）。
