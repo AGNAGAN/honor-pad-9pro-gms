@@ -21,14 +21,12 @@ move_to_root_cgroup() {
 }
 
 harden_port_34567() {
-  if command -v iptables >/dev/null 2>&1; then
-    iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
-      || iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
-    ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
-      || ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
-    return 0
-  fi
-  return 1
+  iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+    || iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
+  ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+    || ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
+  iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+    && ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null
 }
 
 move_to_root_cgroup "$$"
@@ -43,7 +41,10 @@ HIST=/data/local/tmp/rodgms_history.log
 STATE=/data/local/tmp/gms_restore.state
 LOCK=/data/local/tmp/gms_restore.lock
 
-rm -f /data/local/tmp/gms_net.state 2>/dev/null || true
+release_lock() {
+  rmdir "$LOCK" 2>/dev/null || rm -rf "$LOCK" 2>/dev/null || true
+}
+
 if [ -f "$LOG" ]; then
   cp -f "$LOG" "$LOG.prev" 2>/dev/null || true
 fi
@@ -59,7 +60,46 @@ as_shell() {
 
 echo "=== POST_RESCAN START $(date) (pid=$$) ===" > "$LOG"
 chmod 644 "$LOG" 2>/dev/null || true
+
+if [ "${LOCK_HELD:-0}" = "1" ]; then
+  if [ ! -d "$LOCK" ]; then
+    echo "LOCK_MISSING (caller did not hold lease)" >> "$LOG"
+    exit 1
+  fi
+  echo "LOCK_REUSED_BY_CALLER" >> "$LOG"
+else
+  if mkdir "$LOCK" 2>/dev/null; then
+    date +%s > "$LOCK/ts" 2>/dev/null || true
+    echo "LOCK_ACQUIRED" >> "$LOG"
+  else
+    ts=$(cat "$LOCK/ts" 2>/dev/null || echo 0)
+    now=$(date +%s 2>/dev/null || echo 0)
+    if [ $((now - ts)) -gt 180 ]; then
+      rm -rf "$LOCK" 2>/dev/null || true
+      if mkdir "$LOCK" 2>/dev/null; then
+        date +%s > "$LOCK/ts" 2>/dev/null || true
+        echo "LOCK_ACQUIRED_STALE" >> "$LOG"
+      else
+        echo "LOCK_BUSY" >> "$LOG"
+        exit 1
+      fi
+    else
+      echo "LOCK_BUSY" >> "$LOG"
+      exit 1
+    fi
+  fi
+fi
+
+rm -f /data/local/tmp/gms_net.state 2>/dev/null || true
 set_state "RESCANNING"
+if [ ! -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] \
+   || [ ! -f /system/etc/permissions/privapp-permissions-google.xml ]; then
+  echo "MOUNT_NOT_ACTIVE aborting before system_server restart" >> "$LOG"
+  set_state "FAILED"
+  echo "=== POST_RESCAN_FAILED $(date) (mount missing) ===" >> "$LOG"
+  release_lock
+  exit 1
+fi
 
 pkill -9 system_server
 sleep 12
@@ -137,10 +177,18 @@ fi
 set_state "PERMS"
 as_shell /system/bin/sh /data/local/tmp/grant_perms_shell.sh >> "$LOG" 2>&1 || true
 
-harden_port_34567 && echo "PORT_34567_LOOPBACK_ONLY" >> "$LOG"
+if harden_port_34567; then
+  echo "PORT_34567_LOOPBACK_ONLY" >> "$LOG"
+else
+  echo "PORT_34567_HARDEN_FAILED" >> "$LOG"
+fi
 
 echo "SELINUX=$(getenforce 2>/dev/null)" >> "$LOG"
-echo "=== POST_RESCAN_DONE $(date) ===" >> "$LOG"
+if [ "$UNBLOCK_OK" -eq 1 ]; then
+  echo "=== POST_RESCAN_DONE $(date) ===" >> "$LOG"
+else
+  echo "=== POST_RESCAN_FAILED $(date) ===" >> "$LOG"
+fi
 {
   printf "[%s] POST_RESCAN unblock_ok=%s selinux=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$UNBLOCK_OK" "$(getenforce 2>/dev/null)"
 } >> "$HIST" 2>/dev/null || true
@@ -150,7 +198,7 @@ if [ "$UNBLOCK_OK" -eq 1 ]; then
 else
   set_state "FAILED"
 fi
-rmdir "$LOCK" 2>/dev/null || rm -rf "$LOCK" 2>/dev/null || true
+release_lock
 
 if [ "$UNBLOCK_OK" -eq 1 ]; then
   rm -f /data/local/tmp/rod_needs_review.flag

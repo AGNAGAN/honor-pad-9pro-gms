@@ -12,6 +12,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
@@ -51,10 +52,17 @@ final class RootBridge {
             "post_rescan.sh",
             "gl_sdy"
     };
+    private static final String[] REQUIRED_ASSETS = new String[]{
+            "suid",
+            "network-control.dex",
+            "unblock_gms.sh",
+            "gsf_rotate.sh",
+            "grant_perms_shell.sh",
+            "post_rescan.sh"
+    };
 
     private static final Object SNAPSHOT_LOCK = new Object();
     private static final Object LOG_LOCK = new Object();
-    private static volatile String lastSnapshottedVersion = "";
 
     private RootBridge() {
     }
@@ -158,9 +166,7 @@ final class RootBridge {
         String stamp = apk.lastModified() + ":" + apk.length();
         File stampFile = new File(destDir, ".apk_stamp");
         if (stamp.equals(readFileTrim(stampFile.getAbsolutePath()))
-                && new File(destDir, "unblock_gms.sh").isFile()
-                && new File(destDir, "gsf_rotate.sh").isFile()
-                && new File(destDir, "network-control.dex").isFile()) {
+                && hasRequiredAssets(destDir)) {
             return;
         }
         if (!destDir.exists() && !destDir.mkdirs()) {
@@ -168,6 +174,11 @@ final class RootBridge {
         }
         boolean isTmpDir = TMP_DIR.equals(destDir.getAbsolutePath());
         try (ZipFile zip = new ZipFile(apk)) {
+            for (String name : REQUIRED_ASSETS) {
+                if (zip.getEntry("assets/" + name) == null) {
+                    throw new IllegalStateException("APK 缺少内置资源: assets/" + name);
+                }
+            }
             for (String name : BUNDLED_ASSETS) {
                 ZipEntry entry = zip.getEntry("assets/" + name);
                 if (entry == null) continue;
@@ -188,10 +199,23 @@ final class RootBridge {
                         + tmpFile.getAbsolutePath() + "' '" + outFile.getAbsolutePath() + "'");
             }
         }
+        if (!hasRequiredAssets(destDir)) {
+            throw new IllegalStateException("内置工具部署不完整: " + destDir);
+        }
         try (FileWriter fw = new FileWriter(stampFile, false)) {
             fw.write(stamp + "\n");
         } catch (Exception ignored) {
         }
+    }
+
+    private static boolean hasRequiredAssets(File dir) {
+        for (String name : REQUIRED_ASSETS) {
+            File file = new File(dir, name);
+            if (!file.isFile() || file.length() <= 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -323,7 +347,9 @@ final class RootBridge {
                 + "iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true; "
                 + "ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || "
                 + "ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true; "
-                + "echo HARDENED_OK";
+                + "if iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null "
+                + "&& ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null; "
+                + "then echo HARDENED_OK; else echo HARDENED_FAIL; fi";
     }
 
     static String snapshotVendingViaShell(boolean asRoot) {
@@ -349,22 +375,11 @@ final class RootBridge {
                 } else {
                     res = execShell(cmd).trim();
                 }
-                if (res.contains("CACHE_CURRENT (") || res.contains("SNAPSHOT_OK (")) {
-                    int l = res.lastIndexOf('(');
-                    int r = res.lastIndexOf(')');
-                    if (l >= 0 && r > l) {
-                        lastSnapshottedVersion = res.substring(l + 1, r);
-                    }
-                }
                 return res.isEmpty() ? "NO_DATA_APP_UPDATE" : res;
             } catch (Exception e) {
                 return "SNAPSHOT_ERR: " + e.getMessage();
             }
         }
-    }
-
-    static String lastSnapshottedVersion() {
-        return lastSnapshottedVersion;
     }
 
     /**
@@ -379,18 +394,21 @@ final class RootBridge {
                 + "gms_ver=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                 + "vend_ver=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                 + "gms_uid=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); gms_uid=${gms_uid:-10223}\n"
-                + "play_uid=$(awk '/^com\\.android\\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null); play_uid=${play_uid:-10299}\n"
+                + "play_uid=$(awk '/^com\\.android\\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null); play_uid=${play_uid:-10306}\n"
                 + "wl=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys deviceidle whitelist 2>/dev/null | grep -E 'com\\.android\\.vending|com\\.google\\.android\\.gms')\n"
                 + "wl_ok=0; echo \"$wl\" | grep -q 'com\\.android\\.vending' && echo \"$wl\" | grep -q 'com\\.google\\.android\\.gms' && wl_ok=1\n"
                 + "export ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_TZDATA_ROOT=/apex/com.android.tzdata ANDROID_ASSETS=/system/app ANDROID_ROOT=/system ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_STORAGE=/storage\n"
-                + "zpid=$(pidof zygote64 2>/dev/null | awk '{print $1}'); "
-                + "[ -n \"$zpid\" ] && [ -r \"/proc/$zpid/environ\" ] && _bcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-); "
+                + "for zpid in $(pidof zygote64 2>/dev/null) $(pidof system_server 2>/dev/null); do "
+                + "[ -r \"/proc/$zpid/environ\" ] || continue; "
+                + "_bcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-); "
                 + "[ -n \"$_bcp\" ] && export BOOTCLASSPATH=\"$_bcp\"; "
-                + "[ -n \"$zpid\" ] && [ -r \"/proc/$zpid/environ\" ] && _dbcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^DEX2OATBOOTCLASSPATH=' | cut -d= -f2-); "
+                + "_dbcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^DEX2OATBOOTCLASSPATH=' | cut -d= -f2-); "
                 + "[ -n \"$_dbcp\" ] && export DEX2OATBOOTCLASSPATH=\"$_dbcp\"; "
+                + "[ -n \"$_bcp\" ] && [ -n \"$_dbcp\" ] && break; "
+                + "done; "
                 + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null)\n"
-                + "gms_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=true\" && gms_res=1\n"
-                + "play_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=true\" && play_res=1\n"
+                + "gms_res=1; printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=false\" && gms_res=0\n"
+                + "play_res=1; printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=false\" && play_res=0\n"
                 + "gsf_state=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl check-gsf-state 2>/dev/null)\n"
                 + "aid=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^android_id=//p' | head -n 1)\n"
                 + "uncert=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status=//p' | head -n 1)\n"
@@ -488,10 +506,19 @@ final class RootBridge {
             if (!lockRes.contains("LOCKED")) {
                 return "BUSY: 已有恢复任务正在运行，请稍候";
             }
+            boolean keepLock = false;
             try {
                 sendRootCommand(sync + "; printf 'STATE=UNBLOCKING\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 10000);
                 String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
-                String unblockOut = sendRootCommand(force + "sh '" + TMP_DIR + "/unblock_gms.sh'", 120000);
+                String unblockOut;
+                try {
+                    unblockOut = sendRootCommand(force + "sh '" + TMP_DIR + "/unblock_gms.sh'", 120000);
+                } catch (SocketTimeoutException timeout) {
+                    // The remote script may still be running. Keep the lease so another
+                    // recovery cannot start until the stale-lock takeover window passes.
+                    keepLock = true;
+                    throw timeout;
+                }
                 String permsOut = sendRootCommand(
                         "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
                                 + "/data/local/tmp/suid 2000 2000 /system/bin/sh '" + TMP_DIR + "/grant_perms_shell.sh'",
@@ -503,7 +530,12 @@ final class RootBridge {
                 sendRootCommand("printf 'STATE=DONE\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
                 return "UNBLOCK_OK\n" + unblockOut + permsOut;
             } finally {
-                sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                if (!keepLock) {
+                    try {
+                        sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                    } catch (Exception ignored) {
+                    }
+                }
             }
         }
         if ("restore_full".equals(action)) {
@@ -529,7 +561,9 @@ final class RootBridge {
                         "if [ ! -f '" + GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk' ]; then echo NO_GMS_SYS; exit 0; fi; "
                                 + "mount --bind '" + GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null || true; "
                                 + "mount --bind '" + GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null || true; "
-                                + "echo MOUNT_OK", 15000);
+                                + "if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
+                                + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ]; "
+                                + "then echo MOUNT_OK; else echo MOUNT_FAIL; fi", 15000);
                 if (m.contains("NO_GMS_SYS")) {
                     sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                     return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
@@ -540,9 +574,11 @@ final class RootBridge {
                 }
                 sendRootCommand(
                         "rm -f '" + POST_LOG + "'; "
-                                + "setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
+                                + "LOCK_HELD=1 setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
                         10000);
                 return "RESCAN_STARTED";
+            } catch (SocketTimeoutException timeout) {
+                return "ERR: 挂载或重扫启动超时；锁保留到租约过期或远端任务自行清理: " + timeout.getMessage();
             } catch (Exception e) {
                 sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                 return "ERR: " + e.getMessage();

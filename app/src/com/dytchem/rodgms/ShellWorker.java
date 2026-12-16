@@ -5,6 +5,7 @@ import android.os.RemoteException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.net.SocketTimeoutException;
 
 /**
  * Shizuku UserService executing inside uid=2000 (shell).
@@ -139,19 +140,21 @@ public class ShellWorker extends IShellWorker.Stub {
                             + "pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && mounted=1\n"
                             + "gms_ver=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                             + "vend_ver=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
+                            + "vend_vc=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionCode=/{print $2; exit}' | awk '{print $1}' | tr -cd '0-9')\n"
                             + "gms_uid=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
                             + "play_uid=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
-                            + "gms_res=0; play_res=0\n"
+                            + "gms_res=1; play_res=1\n"
                             + "if [ -n \"$gms_uid\" ] && [ -n \"$play_uid\" ] && [ -s /data/local/tmp/network-control.dex ]; then "
                             + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null); "
-                            + "printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=true\" && gms_res=1; "
-                            + "printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=true\" && play_res=1; "
+                            + "printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=false\" && gms_res=0; "
+                            + "printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=false\" && play_res=0; "
                             + "fi\n"
                             + "wl=$(dumpsys deviceidle whitelist 2>/dev/null | grep -E 'com\\.android\\.vending|com\\.google\\.android\\.gms')\n"
                             + "wl_ok=0; echo \"$wl\" | grep -q 'com\\.android\\.vending' && echo \"$wl\" | grep -q 'com\\.google\\.android\\.gms' && wl_ok=1\n"
                             + "echo \"mounted=$mounted\"\n"
                             + "echo \"gmsVersion=$gms_ver\"\n"
                             + "echo \"vendingVersion=$vend_ver\"\n"
+                            + "echo \"vendingVersionCode=$vend_vc\"\n"
                             + "echo \"whitelisted=$wl_ok\"\n"
                             + "echo \"gmsRestricted=$gms_res\"\n"
                             + "echo \"playRestricted=$play_res\"\n"
@@ -163,6 +166,7 @@ public class ShellWorker extends IShellWorker.Stub {
             String raw = RootBridge.execShell(batchCmd);
             boolean mounted = false;
             String vendVer = "";
+            String vendVersionCode = "";
             String model = "", sdk = "", kernel = "";
             for (String line : raw.split("\n")) {
                 int eq = line.indexOf('=');
@@ -178,6 +182,10 @@ public class ShellWorker extends IShellWorker.Stub {
                         vendVer = v;
                         j.put("vendingVersion", v);
                         break;
+                    case "vendingVersionCode":
+                        vendVersionCode = v;
+                        j.put("vendingVersionCode", v);
+                        break;
                     case "whitelisted": j.put("whitelisted", "1".equals(v)); break;
                     case "gmsRestricted": j.put("gmsRestricted", "1".equals(v)); break;
                     case "playRestricted": j.put("playRestricted", "1".equals(v)); break;
@@ -188,7 +196,9 @@ public class ShellWorker extends IShellWorker.Stub {
                 }
             }
 
-            if (mounted && !vendVer.isEmpty() && !vendVer.equals(RootBridge.lastSnapshottedVersion())) {
+            String cachedVersionCode = RootBridge.readFileTrim(RootBridge.VENDING_CACHE + "/.version")
+                    .replaceAll("[^0-9]", "");
+            if (mounted && !vendVersionCode.isEmpty() && !vendVersionCode.equals(cachedVersionCode)) {
                 RootBridge.snapshotVendingViaShell(false);
             }
 
@@ -217,6 +227,7 @@ public class ShellWorker extends IShellWorker.Stub {
             j.put("compatOk", RootBridge.isCompatDevice(model, sdk, kernel));
         } catch (Exception e) {
             try {
+                j.put("channel", "shizuku");
                 j.put("error", e.getMessage());
             } catch (Exception ignored) {
             }
@@ -256,13 +267,22 @@ public class ShellWorker extends IShellWorker.Stub {
                 if (!acquireLock()) {
                     return "BUSY: 已有恢复任务正在运行，请稍候";
                 }
+                boolean keepLock = false;
                 try {
                     deployAssetsFromApk(apkPath);
                     writeState("UNBLOCKING");
                     startGhostLockIfNeeded();
                     StringBuilder log = new StringBuilder();
                     String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
-                    String unblockOut = RootBridge.sendRootCommand(force + "sh '" + RootBridge.TMP_DIR + "/unblock_gms.sh'", 120000);
+                    String unblockOut;
+                    try {
+                        unblockOut = RootBridge.sendRootCommand(force + "sh '" + RootBridge.TMP_DIR + "/unblock_gms.sh'", 120000);
+                    } catch (SocketTimeoutException timeout) {
+                        // Let the lock lease expire naturally instead of allowing a
+                        // concurrent second rotation while the remote script may still run.
+                        keepLock = true;
+                        throw timeout;
+                    }
                     log.append(unblockOut);
                     log.append(RootBridge.execShell("sh '" + RootBridge.TMP_DIR + "/grant_perms_shell.sh'"));
                     log.append(RootBridge.sendRootCommand(RootBridge.hardenAndEscapeRootCmd(), 10000));
@@ -273,7 +293,9 @@ public class ShellWorker extends IShellWorker.Stub {
                     writeState("DONE");
                     return "UNBLOCK_OK\n" + log;
                 } finally {
-                    releaseLock();
+                    if (!keepLock) {
+                        releaseLock();
+                    }
                 }
             }
             if ("restore_full".equals(action)) {
@@ -295,7 +317,9 @@ public class ShellWorker extends IShellWorker.Stub {
                     String m = RootBridge.sendRootCommand(
                             "mount --bind '" + RootBridge.GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null || true; "
                                     + "mount --bind '" + RootBridge.GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null || true; "
-                                    + "echo MOUNT_OK", 15000);
+                                    + "if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
+                                    + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ]; "
+                                    + "then echo MOUNT_OK; else echo MOUNT_FAIL; fi", 15000);
                     if (!m.contains("MOUNT_OK")) {
                         releaseLock();
                         return "ERR: 挂载失败: " + m;
@@ -303,9 +327,11 @@ public class ShellWorker extends IShellWorker.Stub {
                     writeState("RESCANNING");
                     RootBridge.sendRootCommand(
                             "rm -f '" + RootBridge.POST_LOG + "'; "
-                                    + "setsid /system/bin/sh '" + RootBridge.TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
+                                    + "LOCK_HELD=1 setsid /system/bin/sh '" + RootBridge.TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
                             10000);
                     return "RESCAN_STARTED";
+                } catch (SocketTimeoutException timeout) {
+                    return "ERR: 挂载或重扫启动超时；锁保留到租约过期或远端任务自行清理: " + timeout.getMessage();
                 } catch (Exception e) {
                     releaseLock();
                     return "ERR: " + e.getMessage();

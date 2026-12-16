@@ -6,10 +6,11 @@
 # Called from unblock_gms.sh as root (shell SELinux domain + BOOTCLASSPATH env).
 # Optional env: GSF_OLD_ID=<current android_id>
 # Output: GSF_ROTATE_OK old=<id> new=<id>   (exit 0)
-#         GSF_ROTATE_FAILED ...             (exit 1, previous identity restored)
+#         GSF_ROTATE_FAILED ...             (exit 1, previous identity files restored)
 
 echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true
 export PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin
+umask 077
 
 GMS_UID=$(awk '/^com\.google\.android\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null)
 GSF_UID=$(awk '/^com\.google\.android\.gsf / {print $2; exit}' /data/system/packages.list 2>/dev/null)
@@ -51,10 +52,14 @@ remove_identity() {
 restore_one() {
   src="$1"; dst="$2"; uid="$3"; mode="$4"
   [ -f "$src" ] || return 0
-  cp -f "$src" "$dst" 2>/dev/null || return 0
-  chown "$uid:$uid" "$dst" 2>/dev/null || true
-  chmod "$mode" "$dst" 2>/dev/null || true
-  chcon u:object_r:privapp_data_file:s0:c512,c768 "$dst" 2>/dev/null || true
+  if cp -f "$src" "$dst" 2>/dev/null; then
+    chown "$uid:$uid" "$dst" 2>/dev/null || true
+    chmod "$mode" "$dst" 2>/dev/null || true
+    chcon u:object_r:privapp_data_file:s0:c512,c768 "$dst" 2>/dev/null || true
+    return 0
+  fi
+  echo "GSF_ROTATE_RESTORE_FAILED dst=$dst"
+  return 1
 }
 
 restore_prev() {
@@ -63,23 +68,23 @@ restore_prev() {
   mkdir -p /data/user/0/com.google.android.gsf/databases 2>/dev/null || true
   mkdir -p /data/user/0/com.google.android.gms/shared_prefs 2>/dev/null || true
   mkdir -p /data/user/0/com.google.android.gms/files/checkin/shared 2>/dev/null || true
-  restore_one "$PREV_DIR/gservices.db" "$GSERV_DB" "$GSF_UID" 660
-  restore_one "$PREV_DIR/Checkin.xml" "$CHECKIN_XML" "$GMS_UID" 660
-  restore_one "$PREV_DIR/checkin_id_token" "$TOKEN_FILE" "$GMS_UID" 660
-  restore_one "$PREV_DIR/persistent_state_data_store.pb" "$PSTATE_FILE" "$GMS_UID" 600
-  restore_one "$PREV_DIR/CheckinService.xml" "$GSF_LEGACY_XML" "$GSF_UID" 660
-  restore_one "$PREV_DIR/security_token" "$GSF_LEGACY_TOKEN" "$GSF_UID" 660
+  rc=0
+  restore_one "$PREV_DIR/gservices.db" "$GSERV_DB" "$GSF_UID" 660 || rc=1
+  restore_one "$PREV_DIR/Checkin.xml" "$CHECKIN_XML" "$GMS_UID" 660 || rc=1
+  restore_one "$PREV_DIR/checkin_id_token" "$TOKEN_FILE" "$GMS_UID" 660 || rc=1
+  restore_one "$PREV_DIR/persistent_state_data_store.pb" "$PSTATE_FILE" "$GMS_UID" 600 || rc=1
+  restore_one "$PREV_DIR/CheckinService.xml" "$GSF_LEGACY_XML" "$GSF_UID" 660 || rc=1
+  restore_one "$PREV_DIR/security_token" "$GSF_LEGACY_TOKEN" "$GSF_UID" 660 || rc=1
   stop_apps
-  rm -rf "$PREV_DIR" 2>/dev/null || true
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$PREV_DIR" 2>/dev/null || true
+  else
+    chmod 700 "$PREV_DIR" 2>/dev/null || true
+    echo "GSF_ROTATE_ROLLBACK_INCOMPLETE prev=$PREV_DIR"
+  fi
   echo "GSF_ROTATE_FAILED old=${OLD_ID:-none}"
+  exit 1
 }
-
-mkdir -p /data/local/tmp/gms_sys 2>/dev/null || true
-rm -rf "$PREV_DIR" 2>/dev/null || true
-mkdir -p "$PREV_DIR" 2>/dev/null || true
-for f in "$GSERV_DB" "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE" "$GSF_LEGACY_XML" "$GSF_LEGACY_TOKEN"; do
-  [ -f "$f" ] && cp -f "$f" "$PREV_DIR/$(basename "$f")" 2>/dev/null || true
-done
 
 OLD_ID="${GSF_OLD_ID:-}"
 if [ -z "$OLD_ID" ] || [ "$OLD_ID" = "0" ]; then
@@ -87,6 +92,28 @@ if [ -z "$OLD_ID" ] || [ "$OLD_ID" = "0" ]; then
   if [ -f "$CHECKIN_XML" ]; then
     OLD_ID=$(sed -n 's/.*name="android_id">\([0-9][0-9]*\)<.*/\1/p' "$CHECKIN_XML" | head -n 1)
   fi
+fi
+
+mkdir -p /data/local/tmp/gms_sys 2>/dev/null || true
+rm -rf "$PREV_DIR" 2>/dev/null || true
+if ! mkdir -p "$PREV_DIR" 2>/dev/null; then
+  echo "GSF_ROTATE_FAILED old=${OLD_ID:-none} reason=backup-dir"
+  exit 1
+fi
+chmod 700 "$PREV_DIR" 2>/dev/null || true
+
+# Stop apps first so the identity backup below is a consistent snapshot.
+stop_apps
+sleep 1
+backup_ok=1
+for f in "$GSERV_DB" "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE" "$GSF_LEGACY_XML" "$GSF_LEGACY_TOKEN"; do
+  if [ -f "$f" ]; then
+    cp -f "$f" "$PREV_DIR/$(basename "$f")" 2>/dev/null || backup_ok=0
+  fi
+done
+if [ "$backup_ok" -ne 1 ]; then
+  echo "GSF_ROTATE_FAILED old=${OLD_ID:-none} reason=backup-copy"
+  exit 1
 fi
 echo "GSF_ROTATE_BEGIN old=${OLD_ID:-none}"
 
@@ -109,7 +136,6 @@ while [ "$i" -lt 25 ]; do
 done
 if [ -z "$(pidof com.google.android.gms 2>/dev/null)" ]; then
   restore_prev "gms-not-started"
-  exit 1
 fi
 
 # HAware can re-apply on a fresh process start; clear it again before check-in.
@@ -141,11 +167,11 @@ done
 
 if [ -z "$NEW_ID" ]; then
   restore_prev "checkin-timeout"
-  exit 1
 fi
 
+# Wait for the new identity to be committed to GSF/GMS storage.
 i=0
-while [ "$i" -lt 10 ]; do
+while [ "$i" -lt 20 ]; do
   if [ -s "$GSERV_DB" ] && [ -s "$TOKEN_FILE" ]; then
     break
   fi
@@ -153,20 +179,43 @@ while [ "$i" -lt 10 ]; do
   i=$((i + 1))
 done
 
-# Drop Play Store's stale GSF ID cache and compliance cache; leave it stopped
-# so the helper app relaunches it with the fresh identity.
+# Drop Play Store's stale GSF ID cache and compliance cache; stop twice to close
+# the race where a dying Play process flushes its cache after our first delete.
+stop_apps
+rm -f "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
+sleep 1
 stop_apps
 rm -f "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
 
+if [ ! -s "$GSERV_DB" ] || [ ! -s "$TOKEN_FILE" ]; then
+  restore_prev "missing-identity-files"
+fi
+
+# Persist the new identity for the next boot. Directory is traversable (711) so
+# the uid=2000 status probe can stat the files, but not list or modify them.
 mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+chmod 711 "$BACKUP_DIR" 2>/dev/null || true
+backup_ok=1
 if [ -s "$GSERV_DB" ]; then
-  cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null || true
+  cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null \
+    && chmod 600 "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null \
+    && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null \
+    || backup_ok=0
 fi
 if [ -s "$TOKEN_FILE" ]; then
-  cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null || true
+  cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null \
+    && chmod 600 "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null \
+    && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null \
+    || backup_ok=0
 fi
 if [ -s "$PSTATE_FILE" ]; then
-  cp -f "$PSTATE_FILE" "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/persistent_state_data_store.pb.tmp" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null || true
+  cp -f "$PSTATE_FILE" "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null \
+    && chmod 600 "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null \
+    && mv -f "$BACKUP_DIR/persistent_state_data_store.pb.tmp" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null \
+    || backup_ok=0
+fi
+if [ "$backup_ok" -ne 1 ]; then
+  echo "GSF_ROTATE_BACKUP_UPDATED_FAILED"
 fi
 
 printf '[%s] GSF_ROTATE old=%s new=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${OLD_ID:-none}" "$NEW_ID" >> "$HIST" 2>/dev/null || true
