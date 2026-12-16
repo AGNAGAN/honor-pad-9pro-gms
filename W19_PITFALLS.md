@@ -104,7 +104,7 @@ dmesg 无 panic/oops。根因链：我生成的 privapp XML **根标签写错**�
 
 **解决方案**：getStatusDirectRoot env 段照 unblock_gms.sh 重写为双 BCP 循环（zygote64→system_server→PID1）；双保险回读（gms_net.state ANDROID_ID + UNBLOCK_VERIFIED_OK 兜底）。
 
-**验证**：app 状态日志 `aid=3602119736007103422 uncert=1`（修复前 aid=0 uncert=unknown），橙卡消除。
+**验证**：app 状态日志 `aid=3602…0342 uncert=1`（修复前 aid=0 uncert=unknown），橙卡消除。
 
 ---
 
