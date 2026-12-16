@@ -34,7 +34,7 @@ dmesg 无 panic/oops。根因链：我生成的 privapp XML **根标签写错**�
 
 **根因（实测）**：仓库 `tools/HonorNetworkControl.smali` 是旧版（main 要求 `args.length==2`、命令格式 `-policy`），与脚本调用（`unblock-policy <uid...>` 多参数）不兼容；而 `tools/build.sh` **优先 smali.jar**——用它构建必然拿到旧 dex。Release 的 dex 早已是新版，仓库源码却没跟上。
 
-**解决方案**：jdk17 javac + d8 从当前 `tools/HonorNetworkControl.java` 重建 dex（7660B，参数格式与脚本匹配）；构建走 Java 优先。**仓库陷阱未修**（git 干净的 smali/build.sh 会让下一个 clone 重蹈）——列入上游提交项。
+**解决方案**：jdk17 javac + d8 从当前 `tools/HonorNetworkControl.java` 重建 dex（7660B，参数格式与脚本匹配）；构建走 Java 优先。**仓库陷阱已修**（commit `0e6cbc4`：build.sh 改为 javac+d8 从 `.java` 编译优先，smali 仅回退）——fork 内已入库，上游回传 PR #5。
 
 **验证**：重建后 unblock 实测成功（policy/packets 双层 after=false、UNCERTIFIED_STATUS=0）。
 

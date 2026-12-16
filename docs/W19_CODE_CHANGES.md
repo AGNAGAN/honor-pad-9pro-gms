@@ -1,8 +1,9 @@
 # ROD-W19 适配代码变更记录（honor-pad-9pro-gms）
 
 - 日期：2026-12-16
-- 范围：仓库工作树相对上游 HEAD 的源码改动（`git diff` 实测）+ 设备侧产物
-- 源码改动：**3 个文件，+130/-9 行**（RootBridge.java +98/-9、MainActivity.java +14/-2、post_rescan.sh +27/-0）
+- 范围：仓库工作树相对上游 v1.2.4（分叉点 `bb7bd9a`）的 W19 适配源码改动 + v1.2.5 cherry-pick 合并
+- W19 适配源码改动：**3 个文件，+130/-9 行**（RootBridge.java +98/-9、MainActivity.java +14/-2、post_rescan.sh +27/-0）
+- v1.2.5 cherry-pick：上游 `a8f502b` 已合并（见 §八）
 - 对应踩坑：见 `W19_PITFALLS.md`（每处变更的坑号已标注）
 
 ---
@@ -112,14 +113,27 @@ else echo ACCOUNTS_CE_SKIP (locked or no backup); fi
 | `/tmp/opencode/webview/privapp-permissions-google.xml` | 453 条模板（根标签 `<permissions>`，坑 1），staging 用 |
 | `/tmp/opencode/gms/backup_20261216_1620/` | 宿主机黄金副本（回滚用） |
 
-## 五、未改动（git 干净）
+## 五、v1.2.5 cherry-pick 后已变更的文件
 
-`tools/HonorNetworkControl.java/.smali`、`scripts/device/unblock_gms.sh`、`app/build.sh`——dex 重建走既有 .java，unblock 脚本本就正确。
+cherry-pick 上游 `a8f502b`（v1.2.5: GSF checkin rotation）后，以下文件在 W19 适配基础上叠加了上游改动：
 
-## 六、待提交上游（仓库陷阱，未修）
+| 文件 | 上游 v1.2.5 改动 | fork 保留 |
+|---|---|---|
+| `scripts/device/unblock_gms.sh` | +63 行（gsf_rotate 触发逻辑 + UNCERTIFIED_EXPIRY_MS） | 原有 W19 适配不变 |
+| `scripts/device/gsf_rotate.sh` | **新文件** 176 行（GSF 宽限轮换） | — |
+| `tools/HonorNetworkControl.java` | +3 行（`uncertified_status_expiration_time_ms` 输出） | 机型注释保留 |
+| `app/src/com/dytchem/rodgms/RootBridge.java` | +13 行（rotate_grace action + uncertExpiryMs KV） | 双 BCP 循环 + 就绪门控 + snapshot_account |
+| `app/src/com/dytchem/rodgms/ShellWorker.java` | +8 行（rotate_grace 分发） | 机型字符串 |
+| `app/src/com/dytchem/rodgms/MainActivity.java` | +103 行（btnRotate + graceValid UI） | accountReady 门控 + ROD-W19 |
+| `app/AndroidManifest.xml` | versionCode 11→12, 1.2.4→1.2.5 | — |
+| `app/build.sh` | +1 行（gsf_rotate.sh asset 拷贝） | — |
 
-- `tools/build.sh` 优先 smali.jar 的路径 + `.smali` 旧版——下一个 clone 会拿到旧 dex 重蹈坑 2。**修复方案**：build.sh 改 Java 优先 + smali 同步（列入上游 PR #5）
-- 453 条 XML 模板未入库（列入上游 PR #6）
+冲突解决：RootBridge 双 BCP 循环取 fork 版（多 pid + 静态回退，比上游单 zygote 提取更健壮）；MainActivity 保留 fork 的 `accountReady` 门控 + 上游 `!graceValid` 逻辑。
+
+## 六、已修复（fork 内入库）
+
+- ~~`tools/build.sh` 优先 smali.jar~~ → **已修**（commit `0e6cbc4`）：改为 javac+d8 从 `.java` 编译优先，smali 仅回退
+- 453 条 `<permissions>` XML 模板仍未入库（上游 PR #6 待提交）
 
 ## 七、APK 版本时间线
 
@@ -130,3 +144,13 @@ else echo ACCOUNTS_CE_SKIP (locked or no backup); fi
 | 17:0x | snapshot root 直跑修复（suid 包装移除） |
 | 17:37 | 就绪门控（accountReady 四条件） |
 | 18:08 | 审查修正：动态双 uid（坑 11）+ 快照 force-stop（坑 10）+ down 窗口 pidof 断言（坑 7） |
+| 18:41 | 机型更名 + build.sh Java 优先 + APK 重建（574K，dex 含 ROD-W19） |
+| 19:39 | v1.2.5 cherry-pick 合并 + APK 重建（582K，dex 含 ROD-W19 + rotate_grace） |
+
+## 八、v1.2.5 cherry-pick 合并记录
+
+- 上游提交：`a8f502b`（v1.2.5: auto-refresh Play temporary grace via GSF checkin rotation）
+- 合并方式：cherry-pick，3 处冲突（README / MainActivity ×2 / RootBridge ×2）全部解决
+- 冲突解决原则：fork 的健壮实现优先（多 pid BCP 循环、accountReady 门控），上游新功能完整接受（gsf_rotate.sh、rotate_grace action、graceValid UI）
+- 合并后验证：gsf_rotate.sh 176 行、rotate_grace 全链路、uncertifiedExpiryMs、accountReady 门控、ROD-W19 机型门、DEX2OATBOOTCLASSPATH 全部就位
+- 详见 `docs/UPSTREAM_BACKPORT_REPORT.md` §4 冲突分析（已解决）

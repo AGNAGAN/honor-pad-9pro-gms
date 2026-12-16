@@ -93,11 +93,13 @@
 
 **结论**：无硬冲突（改动区域不重叠），但回传 PR 需基于上游 v1.2.5 最新 main 重新应用，CI 验证构建+签名。
 
+> **更新（2026-12-16）**：v1.2.5 已通过 cherry-pick 合并到 fork（commit `7d5f785`）。3 处冲突已解决：RootBridge 双 BCP 循环取 fork 版（多 pid + 静态回退），MainActivity 保留 fork 的 `accountReady` 门控 + 上游 `!graceValid` 逻辑，README 取上游功能描述 + fork 的 release 链接。合并后 fork 含 v1.2.5 全部新功能（gsf_rotate.sh / rotate_grace / uncertifiedExpiryMs）。
+
 ## 5. 回传建议
 
 | 优先级 | 改动 | 建议 PR 标题 |
 |---|---|---|
-| ★★ | `tools/build.sh` Java 优先 | `fix: prefer javac+d8 over stale smali in build.sh` |
+| ★★ | `tools/build.sh` Java 优先 | `fix: prefer javac+d8 over stale smali in build.sh`（✅ 已在 fork 内入库 commit `0e6cbc4`） |
 | ★★ | `post_rescan.sh` 账号还原 | `feat: restore accounts in framework-down window after reboot` |
 | ★ | `RootBridge` snapshotAccount + 双 BCP + 就绪门控 + app-data 还原 | `feat: account snapshot, dual-BCP env, readiness gate, app-data restore` |
 | ★ | `MainActivity` 就绪门控 UI | `feat: readiness gate UI for post-rescan account wait` |
