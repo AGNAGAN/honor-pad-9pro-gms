@@ -46,6 +46,7 @@ import java.io.File;
 
 public class MainActivity extends Activity {
     private static final int REQ_SHIZUKU = 1001;
+    private static final long GRACE_ROTATE_MARGIN_MS = 6L * 60L * 60L * 1000L;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private IShellWorker worker;
@@ -89,6 +90,7 @@ public class MainActivity extends Activity {
     private Button btnPrimary;
     private Button btnSecondary;
     private Button btnTertiary;
+    private Button btnRotate;
     private TextView btnCopyId;
     private TextView btnCopyLog;
     private TextView btnRefresh;
@@ -609,6 +611,18 @@ public class MainActivity extends Activity {
         row2.addView(btnTertiary);
         root.addView(row2);
 
+        btnRotate = makeButton("换新认证宽限",
+                pal.secBtnTop, pal.secBtnBot, pal.secBtnStroke, pal.secBtnFg, 44, 12);
+        btnRotate.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        LinearLayout.LayoutParams rotLp = (LinearLayout.LayoutParams) btnRotate.getLayoutParams();
+        rotLp.topMargin = dp(8);
+        btnRotate.setLayoutParams(rotLp);
+        btnRotate.setOnClickListener(v -> {
+            cancelPendingAuto();
+            triggerAction("rotate_grace", "主动换新 GSF ID，获取新的 Play 临时认证宽限（不清数据/账号）...");
+        });
+        root.addView(btnRotate);
+
         // --- Console Log Card ---
         LinearLayout logBar = new LinearLayout(this);
         logBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1097,7 +1111,21 @@ public class MainActivity extends Activity {
             if (vn != null && !vn.isEmpty()) return vn;
         } catch (Exception ignored) {
         }
-        return "1.2.4";
+        return "1.2.5";
+    }
+
+    private static long parseLongSafe(String value, long fallback) {
+        try {
+            return Long.parseLong(value.trim());
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private static String formatExpiryMs(long ms) {
+        if (ms <= 0) return "未知";
+        return new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US)
+                .format(new java.util.Date(ms));
     }
 
     private static String shortVer(String full) {
@@ -1136,7 +1164,9 @@ public class MainActivity extends Activity {
         boolean playRestricted = j.optBoolean("playRestricted", false);
         String androidId = j.optString("androidId", "");
         String uncertStatus = j.optString("uncertifiedStatus", "unknown");
-        boolean uncertified = !uncertStatus.isEmpty() && !"0".equals(uncertStatus) && !"unknown".equals(uncertStatus);
+        long uncertExpiryMs = parseLongSafe(j.optString("uncertifiedExpiryMs", "0"), 0L);
+        boolean graceValid = "1".equals(uncertStatus)
+                && uncertExpiryMs > System.currentTimeMillis() + GRACE_ROTATE_MARGIN_MS;
         currentAndroidId = androidId;
         boolean lockActive = j.optBoolean("lockActive", false);
         boolean compatOk = j.optBoolean("compatOk", true);
@@ -1148,7 +1178,7 @@ public class MainActivity extends Activity {
         String summary = "STATE ch=" + channel + " root=" + rootOpen + " mounted=" + mounted
                 + " gmsRes=" + gmsRestricted + " playRes=" + playRestricted
                 + " aid=" + (androidId.isEmpty() ? "0" : androidId)
-                + " uncert=" + uncertStatus + " wl=" + wl;
+                + " uncert=" + uncertStatus + " exp=" + uncertExpiryMs + " grace=" + graceValid + " wl=" + wl;
         if (!summary.equals(lastLoggedSummary)) {
             lastLoggedSummary = summary;
             RootBridge.appendLocalLog(getAppLogFile(), summary);
@@ -1172,16 +1202,16 @@ public class MainActivity extends Activity {
                 setMetric(dotNet, valNet, subNet, pal.warnDot, "HAware 受限", pal.warnFg, "正在准备自动放行");
             } else if (missingId) {
                 setMetric(dotNet, valNet, subNet, pal.warnDot, "待 Checkin", pal.warnFg, "缺少 GSF android_id");
-            } else if (uncertified) {
-                String shortId = androidId.length() > 10
-                        ? androidId.substring(0, 6) + "…" + androidId.substring(androidId.length() - 4)
-                        : androidId;
-                setMetric(dotNet, valNet, subNet, pal.warnDot, "网络已通·未认证", pal.warnFg, "GSF: " + shortId);
+            } else if (!graceValid) {
+                String detail = "status=" + uncertStatus
+                        + (uncertExpiryMs > 0 ? " · 至 " + formatExpiryMs(uncertExpiryMs) : "");
+                setMetric(dotNet, valNet, subNet, pal.warnDot, "认证宽限失效", pal.warnFg, detail);
             } else {
                 String shortId = androidId.length() > 10
                         ? androidId.substring(0, 6) + "…" + androidId.substring(androidId.length() - 4)
                         : androidId;
-                setMetric(dotNet, valNet, subNet, pal.okDot, "网络已放行", pal.okFg, "GSF ID: " + shortId);
+                setMetric(dotNet, valNet, subNet, pal.okDot, "认证宽限有效", pal.okFg,
+                        "至 " + formatExpiryMs(uncertExpiryMs) + " · " + shortId);
             }
             setMetric(dotVending, valVending, subVending,
                     wl ? pal.okDot : pal.warnDot,
@@ -1210,6 +1240,7 @@ public class MainActivity extends Activity {
             btnPrimary.setText("已拦截：内核不匹配");
             btnSecondary.setEnabled(false);
             btnTertiary.setEnabled(false);
+            btnRotate.setEnabled(false);
             txtHint.setText("仅支持 ROD-W19 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
             return;
         }
@@ -1222,6 +1253,7 @@ public class MainActivity extends Activity {
             btnPrimary.setText("恢复进行中，完成后将自动就绪...");
             btnSecondary.setEnabled(false);
             btnTertiary.setEnabled(false);
+            btnRotate.setEnabled(false);
             if (isForeground) {
                 ui.postDelayed(progressPollRunnable, 900);
             }
@@ -1230,6 +1262,7 @@ public class MainActivity extends Activity {
 
         btnSecondary.setEnabled(true);
         btnTertiary.setEnabled(true);
+        btnRotate.setEnabled(true);
         btnSecondary.setOnClickListener(v -> {
             cancelPendingAuto();
             triggerAction("unblock_only", "执行 HAware 网络放行与 Checkin 校验（不重载桌面）...");
@@ -1268,20 +1301,32 @@ public class MainActivity extends Activity {
                 btnPrimary.setEnabled(false);
                 btnPrimary.setText("系统服务就绪中…");
                 txtHint.setText("恢复链已完成，账号服务仍在启动（约数分钟）；就绪后将自动提示可打开 Play");
-            } else if (uncertified) {
-                setBadge("网络已通 · 待 Play 保护认证", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
-                if (recoverySessionActive) {
-                    updateProgressState("DONE", false);
-                    recoverySessionActive = false;
-                }
+            } else if (!graceValid) {
+                setBadge("认证宽限已过期 / 未认证", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
+                recoverySessionActive = false;
                 btnPrimary.setEnabled(true);
-                btnPrimary.setBackground(gradientCard("#059669", "#047857", "#34D399", 16));
-                btnPrimary.setText("打开 Google Play 商店");
-                txtHint.setText("网络与 Checkin 正常，但 Google 返回 uncertified_status=" + uncertStatus
-                        + "。请点下方「复制 GSF ID」确认该 ID 已列入 google.com/android/uncertified 已注册列表，完成后点左下角「仅放行网络」刷新 Checkin");
-                btnPrimary.setOnClickListener(v -> launchPlayStore());
+                btnPrimary.setBackground(gradientCard("#D97706", "#B45309", "#F59E0B", 16));
+                if (!autoFlowTriggered && isForeground) {
+                    autoFlowTriggered = true;
+                    txtHint.setText("检测到认证宽限已过期或未生效，2 秒后自动换新 GSF ID（不清数据/账号，点此取消）");
+                    btnPrimary.setText("即将自动刷新认证宽限 (点此取消)...");
+                    btnPrimary.setOnClickListener(v -> {
+                        cancelPendingAuto();
+                        btnPrimary.setText("一键刷新认证宽限");
+                        btnPrimary.setOnClickListener(vv -> triggerAction("unblock_only",
+                                "检测到未认证，正在换新 GSF ID 并重新 Checkin..."));
+                        txtHint.setText("已取消自动刷新，可随时点击按钮刷新认证宽限");
+                    });
+                    scheduleAutoAction("即将自动换新 GSF ID (点此取消)...", 1800,
+                            () -> triggerAction("unblock_only", "认证宽限失效，自动换新 GSF ID 并重新 Checkin..."));
+                } else {
+                    btnPrimary.setText("一键刷新认证宽限");
+                    btnPrimary.setOnClickListener(v -> triggerAction("unblock_only",
+                            "检测到未认证，正在换新 GSF ID 并重新 Checkin..."));
+                    txtHint.setText("点击按钮自动换新 GSF ID 并重新 Checkin，获取约 25 小时认证宽限（不清数据/账号）");
+                }
             } else {
-                setBadge("Google 服务运行正常", pal.okBg, pal.okStroke, pal.okFg, pal.okDot);
+                setBadge("Google Play 可用 · 临时宽限", pal.okBg, pal.okStroke, pal.okFg, pal.okDot);
                 if (recoverySessionActive) {
                     updateProgressState("DONE", false);
                 }
@@ -1290,7 +1335,8 @@ public class MainActivity extends Activity {
                 if (recoverySessionActive && !autoPlayLaunchScheduled && isForeground) {
                     autoPlayLaunchScheduled = true;
                     recoverySessionActive = false;
-                    txtHint.setText("✓ 已全部就绪！2.5 秒后自动打开 Google Play（点按钮可留在本页）");
+                    txtHint.setText("✓ 已全部就绪！认证宽限至 " + formatExpiryMs(uncertExpiryMs)
+                            + "，2.5 秒后自动打开 Google Play（点按钮可留在本页）");
                     btnPrimary.setOnClickListener(v -> {
                         cancelPendingAuto();
                         btnPrimary.setText("打开 Google Play 商店");
@@ -1300,12 +1346,14 @@ public class MainActivity extends Activity {
                     scheduleAutoAction("✓ 全部完成 · 即将打开 Play 商店 (点此留在本页)", 2500, this::launchPlayStore);
                 } else {
                     btnPrimary.setText("打开 Google Play 商店");
-                    txtHint.setText("Play 商店若提示离线或服务器错误，点左下角「仅放行网络」即可（不重载桌面）");
+                    txtHint.setText("认证宽限有效至 " + formatExpiryMs(uncertExpiryMs)
+                            + "；到期前应用会自动换新 GSF ID，也可点下方【换新认证宽限】立即刷新");
                     btnPrimary.setOnClickListener(v -> launchPlayStore());
                 }
             }
         } else {
             setBadge("待恢复（开机后 1 次即可）", pal.infoBg, pal.infoStroke, pal.infoFg, pal.infoDot);
+            btnRotate.setEnabled(false);
             btnPrimary.setEnabled(true);
             btnPrimary.setBackground(gradientCard("#2563EB", "#1D4ED8", "#60A5FA", 16));
             if (gmsSysReady && glReady && !autoFlowTriggered && isForeground) {
@@ -1342,13 +1390,15 @@ public class MainActivity extends Activity {
         if ("restore_full".equals(action)) {
             recoverySessionActive = true;
             showProgressCard("① 正在提权并准备系统挂载...", 20);
-        } else if ("unblock_only".equals(action)) {
+        } else if ("unblock_only".equals(action) || "rotate_grace".equals(action)) {
             recoverySessionActive = true;
-            showProgressCard("正在放行 HAware 网络并校验 Checkin...", 55);
+            autoPlayLaunchScheduled = false;
+            showProgressCard("正在放行 HAware 网络并刷新认证宽限...", 55);
         }
         btnPrimary.setEnabled(false);
         btnSecondary.setEnabled(false);
         btnTertiary.setEnabled(false);
+        btnRotate.setEnabled(false);
         appendLog(startMsg);
 
         new Thread(() -> {
@@ -1370,6 +1420,7 @@ public class MainActivity extends Activity {
                     } else if ("ALREADY_MOUNTED".equals(safeRes)) {
                         recoverySessionActive = false;
                         progressCard.setVisibility(View.GONE);
+                        btnRotate.setEnabled(true);
                         probeChannelAndRefresh();
                     } else if (safeRes.startsWith("ERR:") || safeRes.startsWith("BUSY:")) {
                         recoverySessionActive = false;
@@ -1378,6 +1429,7 @@ public class MainActivity extends Activity {
                         btnPrimary.setEnabled(true);
                         btnSecondary.setEnabled(true);
                         btnTertiary.setEnabled(true);
+                        btnRotate.setEnabled(true);
                     } else {
                         probeChannelAndRefresh();
                     }
@@ -1386,6 +1438,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     busy = false;
+                    btnRotate.setEnabled(true);
                     appendLog("连接重置（若桌面正在重载属正常现象）: " + e.getMessage());
                     probeChannelAndRefresh();
                 });

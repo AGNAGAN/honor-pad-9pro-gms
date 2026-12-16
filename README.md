@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | **Shizuku** | 通过系统「无线调试」提供持久的 `uid=2000 (shell)` 执行通道 | [`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) | **必需** |
 | **GhostLock (`gl_sdy`)** | 利用 `CVE-2026-43499` 获取临时 `uid=0 (root)`（监听 `127.0.0.1:34567`） | [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) | **必需** |
-| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与全部恢复脚本）：冷启动经 Shizuku 原生 Binder 通信，提权 `:34567` 就绪后可**直接走本地 Root 通道，不再依赖 Shizuku 或 Termux**；支持防重复锁、一键提权挂载、Play 分包与 GSF ID 离线备份恢复、HAware 放行与 Checkin 自检 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases/tag/v1.0.0) | **推荐** |
+| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与全部恢复脚本）：冷启动经 Shizuku 原生 Binder 通信，提权 `:34567` 就绪后可**直接走本地 Root 通道，不再依赖 Shizuku 或 Termux**；支持防重复锁、一键提权挂载、Play 分包与 GSF ID 离线备份恢复、HAware 放行与 Checkin 自检，并在检测到认证宽限过期/未认证时**自动换新 GSF ID 刷新约 25 小时临时宽限**（仅管理 Google Play，不含第三方应用市场，不删除 App/账号数据） | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/AGNAGAN/honor-pad-9pro-gms/releases/tag/v1.0.0) | **推荐** |
 | **Termux** + **Termux:Widget** | 可选命令行/桌面小组件替代方案（配合 Shizuku 导出的 `rish`） | [`termux/termux-app`](https://github.com/termux/termux-app) / [`termux/termux-widget`](https://github.com/termux/termux-widget) | 可选（与 App 二选一，勿同时开自启抢跑） |
 
 ### 2. Google 原生组件（需自行准备官方原版）
@@ -169,6 +169,7 @@
    - 期间屏幕会短暂黑屏重载桌面 **1 次**（约 45~60 秒）；
    - 完成后会自动发送通知并**自动把 ROD GMS 助手弹回前台**（此时 Play 商店已是缓存好的新版，网络与权限全部就绪），直接点击 **「打开 Google Play 商店」** 即可。
 3. 若正常使用途中偶发 Play 商店提示离线（HAware 再次限网），打开 **ROD GMS 助手** 点左下角 **「仅放行网络 · 不重载」**，30 秒恢复且不重载桌面。
+4. **临时认证宽限自动刷新**：Google 对未认证设备登记给出约 25 小时的临时放行；助手在发现 `uncertified_status` 失效、宽限已过期或剩余不足 6 小时时，会自动换新 GSF ID、触发 Checkin 并清掉 Play 商店缓存的旧 ID/认证结果，重新获得约 25 小时宽限（不清应用数据、不清 Google 账号）。也可随时点 **「换新认证宽限」** 手动强制刷新。恢复或宽限刷新完成后会自动打开 Play 商店。
 
 ---
 
@@ -177,6 +178,7 @@
 - **严禁 `kill -9` 强杀正在运行的 `gl_sdy` 进程**：`gl_sdy` 持有 `CVE-2026-43499` 利用后的内核 `rtmutex` UAF 资源，强杀会撕裂状态触发内核 panic 重启。
 - **挂载期间严禁执行 `setenforce 1`**：`/data/local/tmp/gms_sys` 携带 `u:object_r:shell_data_file:s0` 标签，挂载覆盖 `/system/*` 期间切回 Enforcing 会导致系统服务大量拒绝访问并直接重启。正确加固方式是在 `iptables` / `ip6tables` 上拦截非本机（`! -i lo`）对 `:34567` 端口的入站连接（脚本已内置）。
 - **勿在已挂载状态下重复跑完整提权与 `pkill -9 system_server`**：`ROD GMS 助手`（与 `root-on.sh`）均会先检查系统挂载态，已挂载时默认跳过提权以免无谓风险。
+- **认证宽限不是永久认证**：换新 GSF ID 只刷新 Google 服务端给出的临时未认证设备宽限（约 25 小时），不会把设备变成 Play 保护机制认证设备，也不修 Play Integrity；Google 服务端策略可能随时收紧或调整，刷新后设备 GSF ID 会更换（应用数据与登录账号不受影响）。
 
 ---
 
