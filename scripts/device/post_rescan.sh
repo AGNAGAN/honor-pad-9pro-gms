@@ -43,6 +43,19 @@ HIST=/data/local/tmp/rodgms_history.log
 STATE=/data/local/tmp/gms_restore.state
 LOCK=/data/local/tmp/gms_restore.lock
 
+# M7: Self-lock when run standalone (root-on.sh path). When called from App
+# (RootBridge/ShellWorker), the caller already holds LOCK — skip creation.
+SELF_LOCK=0
+if [ ! -d "$LOCK" ]; then
+  if mkdir "$LOCK" 2>/dev/null; then
+    SELF_LOCK=1
+  else
+    echo "POST_RESCAN_LOCK_BUSY — another instance running, aborting" >&2
+    exit 1
+  fi
+fi
+trap '[ -n "$SELF_LOCK" ] && [ "$SELF_LOCK" -eq 1 ] && rm -rf "$LOCK"' EXIT
+
 rm -f /data/local/tmp/gms_net.state 2>/dev/null || true
 if [ -f "$LOG" ]; then
   cp -f "$LOG" "$LOG.prev" 2>/dev/null || true
@@ -71,10 +84,18 @@ for i in $(seq 1 20); do
   sleep 1
 done
 
+# M8: Verify system_server is truly dead before touching accounts.
+if pidof system_server >/dev/null 2>&1; then
+  echo "SYSTEM_SERVER_STILL_ALIVE after 20s — skipping account restore to prevent race" >> "$LOG"
+  ACCOUNT_RESTORE_SKIP=1
+else
+  ACCOUNT_RESTORE_SKIP=0
+fi
+
 # --- Account restore in the framework-down window (AMS dead, new AMS not yet reading) ---
 # Gate: CE storage must be readable (user unlocked) and backup must exist; skip+report otherwise.
 # Label/owner: system DBs -> system:system system_data_file (NOT privapp label).
-if [ -r /data/system_ce/0/accounts_ce.db ] && [ -s /data/local/tmp/gms_sys/account_backup/accounts_ce.db ]; then
+if [ "${ACCOUNT_RESTORE_SKIP:-0}" -eq 0 ] && [ -r /data/system_ce/0/accounts_ce.db ] && [ -s /data/local/tmp/gms_sys/account_backup/accounts_ce.db ]; then
   if cp -f /data/local/tmp/gms_sys/account_backup/accounts_ce.db /data/system_ce/0/accounts_ce.db 2>/dev/null \
     && chown 1000:1000 /data/system_ce/0/accounts_ce.db 2>/dev/null \
     && chcon u:object_r:system_data_file:s0 /data/system_ce/0/accounts_ce.db 2>/dev/null; then

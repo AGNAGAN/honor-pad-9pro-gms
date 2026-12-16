@@ -62,8 +62,9 @@ final class RootBridge {
 
     static String execShell(String cmd) {
         StringBuilder sb = new StringBuilder();
+        Process p = null;
         try {
-            Process p = new ProcessBuilder("/system/bin/sh", "-c", cmd)
+            p = new ProcessBuilder("/system/bin/sh", "-c", cmd)
                     .redirectErrorStream(true)
                     .start();
             try (BufferedReader r = new BufferedReader(
@@ -73,9 +74,14 @@ final class RootBridge {
                     sb.append(line).append('\n');
                 }
             }
-            p.waitFor();
+            if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                sb.append("ERR: shell timeout after 30s\n");
+            }
         } catch (Exception e) {
             sb.append("ERR: ").append(e.getMessage()).append('\n');
+        } finally {
+            if (p != null) p.destroyForcibly();
         }
         return sb.toString();
     }
@@ -121,6 +127,7 @@ final class RootBridge {
     static String sendRootCommand(String cmd, int timeoutMs) throws Exception {
         StringBuilder out = new StringBuilder();
         String marker = "__RCMD_" + System.nanoTime() + "__";
+        boolean markerFound = false;
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", GL_PORT), 3000);
             s.setSoTimeout(timeoutMs);
@@ -133,6 +140,7 @@ final class RootBridge {
                 String line;
                 while ((line = r.readLine()) != null) {
                     if (line.contains(marker)) {
+                        markerFound = true;
                         break;
                     }
                     if (line.startsWith("sh: can't find tty fd")
@@ -148,6 +156,9 @@ final class RootBridge {
                     out.append(line).append('\n');
                 }
             }
+        }
+        if (!markerFound) {
+            throw new java.io.IOException("Root channel EOF without termination marker — gl_sdy may have died mid-command (partial output: " + out.length() + " chars)");
         }
         return out.toString();
     }
@@ -596,9 +607,10 @@ final class RootBridge {
                 sendRootCommand(sync, 10000);
                 String m = sendRootCommand(
                         "if [ ! -f '" + GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk' ]; then echo NO_GMS_SYS; exit 0; fi; "
-                                + "mount --bind '" + GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null || true; "
-                                + "mount --bind '" + GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null || true; "
-                                + "echo MOUNT_OK", 15000);
+                                + "mount --bind '" + GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null; rc1=$?; "
+                                + "mount --bind '" + GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null; rc2=$?; "
+                                + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi; "
+                                + "mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                 if (m.contains("NO_GMS_SYS")) {
                     sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                     return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";

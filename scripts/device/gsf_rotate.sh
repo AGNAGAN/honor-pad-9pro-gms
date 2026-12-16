@@ -11,12 +11,25 @@
 echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true
 export PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin
 
+# M13: Self-contained BCP/CLASSPATH derivation (for standalone invocation).
+# When called from unblock_gms.sh, these are already exported; this is a no-op then.
+export CLASSPATH=/data/local/tmp/network-control.dex
+_bcp=''; _dbcp=''
+for _p in $(pidof zygote64 2>/dev/null) $(pidof system_server 2>/dev/null) 1; do
+  [ -r "/proc/$_p/environ" ] || continue
+  [ -z "$_bcp" ] && _bcp=$(tr '\0' '\n' < "/proc/$_p/environ" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-)
+  [ -z "$_dbcp" ] && _dbcp=$(tr '\0' '\n' < "/proc/$_p/environ" 2>/dev/null | grep '^DEX2OATBOOTCLASSPATH=' | cut -d= -f2-)
+  [ -n "$_bcp" ] && [ -n "$_dbcp" ] && break
+done
+export BOOTCLASSPATH="${_bcp:-/apex/com.android.art/javalib/core-oj.jar:/system/framework/framework.jar}"
+export DEX2OATBOOTCLASSPATH="${_dbcp:-/apex/com.android.art/javalib/core-oj.jar}"
+
 GMS_UID=$(awk '/^com\.google\.android\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null)
 GSF_UID=$(awk '/^com\.google\.android\.gsf / {print $2; exit}' /data/system/packages.list 2>/dev/null)
 PLAY_UID=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null)
 GMS_UID=${GMS_UID:-10223}
 GSF_UID=${GSF_UID:-$GMS_UID}
-PLAY_UID=${PLAY_UID:-10306}
+PLAY_UID=${PLAY_UID:-10299}
 
 GSERV_DB=/data/user/0/com.google.android.gsf/databases/gservices.db
 CHECKIN_XML=/data/user/0/com.google.android.gms/shared_prefs/Checkin.xml
@@ -43,18 +56,19 @@ remove_identity() {
   rm -f "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE"
   rm -f /data/user/0/com.google.android.gms/shared_prefs/com.google.android.gms.checkin.internal.*backoff*.xml
   rm -f /data/user/0/com.google.android.gms/shared_prefs/com.google.android.gms.checkin.internal.checkin_scheduled_checkin_storage.xml
-  rm -f "$GMS_COMPLIANCE_CACHE" "$VENDING_COMPLIANCE_CACHE" "$VENDING_GSERV_CACHE"
+  rm -rf "$GMS_COMPLIANCE_CACHE" "$VENDING_COMPLIANCE_CACHE" "$VENDING_GSERV_CACHE"
   rm -f "$GSF_LEGACY_XML" "$GSF_LEGACY_TOKEN"
   rm -f "$PLATFORM_TOKEN"
 }
 
 restore_one() {
   src="$1"; dst="$2"; uid="$3"; mode="$4"
-  [ -f "$src" ] || return 0
-  cp -f "$src" "$dst" 2>/dev/null || return 0
+  [ -f "$src" ] || return 1
+  cp -f "$src" "$dst" 2>/dev/null || return 1
   chown "$uid:$uid" "$dst" 2>/dev/null || true
   chmod "$mode" "$dst" 2>/dev/null || true
   chcon u:object_r:privapp_data_file:s0:c512,c768 "$dst" 2>/dev/null || true
+  return 0
 }
 
 restore_prev() {
@@ -63,15 +77,21 @@ restore_prev() {
   mkdir -p /data/user/0/com.google.android.gsf/databases 2>/dev/null || true
   mkdir -p /data/user/0/com.google.android.gms/shared_prefs 2>/dev/null || true
   mkdir -p /data/user/0/com.google.android.gms/files/checkin/shared 2>/dev/null || true
-  restore_one "$PREV_DIR/gservices.db" "$GSERV_DB" "$GSF_UID" 660
-  restore_one "$PREV_DIR/Checkin.xml" "$CHECKIN_XML" "$GMS_UID" 660
-  restore_one "$PREV_DIR/checkin_id_token" "$TOKEN_FILE" "$GMS_UID" 660
-  restore_one "$PREV_DIR/persistent_state_data_store.pb" "$PSTATE_FILE" "$GMS_UID" 600
-  restore_one "$PREV_DIR/CheckinService.xml" "$GSF_LEGACY_XML" "$GSF_UID" 660
-  restore_one "$PREV_DIR/security_token" "$GSF_LEGACY_TOKEN" "$GSF_UID" 660
+  rb_fail=0
+  restore_one "$PREV_DIR/gservices.db" "$GSERV_DB" "$GSF_UID" 660 || rb_fail=1
+  restore_one "$PREV_DIR/Checkin.xml" "$CHECKIN_XML" "$GMS_UID" 660 || rb_fail=1
+  restore_one "$PREV_DIR/checkin_id_token" "$TOKEN_FILE" "$GMS_UID" 660 || rb_fail=1
+  restore_one "$PREV_DIR/persistent_state_data_store.pb" "$PSTATE_FILE" "$GMS_UID" 600 || rb_fail=1
+  restore_one "$PREV_DIR/CheckinService.xml" "$GSF_LEGACY_XML" "$GSF_UID" 660 || rb_fail=1
+  restore_one "$PREV_DIR/security_token" "$GSF_LEGACY_TOKEN" "$GSF_UID" 660 || rb_fail=1
   stop_apps
   rm -rf "$PREV_DIR" 2>/dev/null || true
-  echo "GSF_ROTATE_FAILED old=${OLD_ID:-none}"
+  if [ "$rb_fail" -eq 1 ]; then
+    echo "GSF_ROTATE_FAILED old=${OLD_ID:-none} ROLLBACK_INCOMPLETE"
+  else
+    echo "GSF_ROTATE_FAILED old=${OLD_ID:-none}"
+  fi
+  return 1
 }
 
 mkdir -p /data/local/tmp/gms_sys 2>/dev/null || true
@@ -153,10 +173,16 @@ while [ "$i" -lt 10 ]; do
   i=$((i + 1))
 done
 
+# M10: Verify DB/token materialized after wait; on failure roll back.
+if [ ! -s "$GSERV_DB" ] || [ ! -s "$TOKEN_FILE" ]; then
+  restore_prev "db-token-missing"
+  exit 1
+fi
+
 # Drop Play Store's stale GSF ID cache and compliance cache; leave it stopped
 # so the helper app relaunches it with the fresh identity.
 stop_apps
-rm -f "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
+rm -rf "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
 
 mkdir -p "$BACKUP_DIR" 2>/dev/null || true
 if [ -s "$GSERV_DB" ]; then

@@ -139,8 +139,8 @@ public class ShellWorker extends IShellWorker.Stub {
                             + "pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && mounted=1\n"
                             + "gms_ver=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                             + "vend_ver=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
-                            + "gms_uid=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
-                            + "play_uid=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
+                            + "gms_uid=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); gms_uid=${gms_uid:-10223}\n"
+                            + "play_uid=$(awk '/^com\\.android\\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null); play_uid=${play_uid:-10299}\n"
                             + "gms_res=0; play_res=0\n"
                             + "if [ -n \"$gms_uid\" ] && [ -n \"$play_uid\" ] && [ -s /data/local/tmp/network-control.dex ]; then "
                             + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null); "
@@ -271,7 +271,8 @@ public class ShellWorker extends IShellWorker.Stub {
                         return "ERR: 放行或 Checkin 未通过，请检查日志\n" + log;
                     }
                     writeState("DONE");
-                    return "UNBLOCK_OK\n" + log;
+                    String acctSnap = RootBridge.snapshotAccountViaShell(true);
+                    return "UNBLOCK_OK\n" + log + "\nACCOUNT_SNAPSHOT: " + acctSnap;
                 } finally {
                     releaseLock();
                 }
@@ -293,20 +294,40 @@ public class ShellWorker extends IShellWorker.Stub {
                     startGhostLockIfNeeded();
                     writeState("MOUNTING");
                     String m = RootBridge.sendRootCommand(
-                            "mount --bind '" + RootBridge.GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null || true; "
-                                    + "mount --bind '" + RootBridge.GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null || true; "
-                                    + "echo MOUNT_OK", 15000);
+                            "mount --bind '" + RootBridge.GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null; rc1=$?; "
+                                    + "mount --bind '" + RootBridge.GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null; rc2=$?; "
+                                    + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi; "
+                                    + "mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                     if (!m.contains("MOUNT_OK")) {
                         releaseLock();
                         return "ERR: 挂载失败: " + m;
                     }
+                    // Restore GMS/GSF app data from ACCOUNT_BACKUP (same as RootBridge direct path).
+                    // :34567 is now open via startGhostLockIfNeeded(); execute as root.
+                    String appDataRestore = "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
+                            + "/system/bin/am force-stop com.google.android.gms >/dev/null 2>&1; "
+                            + "/system/bin/am force-stop com.google.android.gsf >/dev/null 2>&1; "
+                            + "if [ -d /data/user/0 ] && [ -r /data/system_ce/0/accounts_ce.db ] && [ -d '" + RootBridge.ACCOUNT_BACKUP + "/gms_databases' ]; then "
+                            + "mkdir -p /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases; "
+                            + "cp -a '" + RootBridge.ACCOUNT_BACKUP + "/gms_databases/.' /data/user/0/com.google.android.gms/databases/ 2>/dev/null; "
+                            + "cp -a '" + RootBridge.ACCOUNT_BACKUP + "/gms_shared_prefs/.' /data/user/0/com.google.android.gms/shared_prefs/ 2>/dev/null; "
+                            + "cp -a '" + RootBridge.ACCOUNT_BACKUP + "/gsf_databases/.' /data/user/0/com.google.android.gsf/databases/ 2>/dev/null; "
+                            + "gu=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); "
+                            + "gs=$(awk '/^com\\.google\\.android\\.gsf / {print $2; exit}' /data/system/packages.list 2>/dev/null); "
+                            + "if [ -z \"$gu\" ] || [ -z \"$gs\" ]; then echo APP_DATA_SKIP_NO_UID; exit 0; fi; "
+                            + "chown -R \"$gu:$gu\" /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs 2>/dev/null; "
+                            + "chown -R \"$gs:$gs\" /data/user/0/com.google.android.gsf/databases 2>/dev/null; "
+                            + "chcon -R u:object_r:privapp_data_file:s0:c512,c768 /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases 2>/dev/null; "
+                            + "echo APP_DATA_RESTORED; else echo APP_DATA_SKIP_LOCKED_OR_NO_BACKUP; fi";
+                    String appRestoreOut = RootBridge.sendRootCommand(appDataRestore, 30000);
                     writeState("RESCANNING");
                     RootBridge.sendRootCommand(
                             "rm -f '" + RootBridge.POST_LOG + "'; "
                                     + "setsid /system/bin/sh '" + RootBridge.TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
                             10000);
-                    return "RESCAN_STARTED";
+                    return "RESCAN_STARTED" + (appRestoreOut.trim().isEmpty() ? "" : " | " + appRestoreOut.trim());
                 } catch (Exception e) {
+                    writeState("FAILED");
                     releaseLock();
                     return "ERR: " + e.getMessage();
                 }
