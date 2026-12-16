@@ -1,0 +1,132 @@
+# ROD-W19 适配代码变更记录（honor-pad-v8pro-gms）
+
+- 日期：2026-12-16
+- 范围：仓库工作树相对上游 HEAD 的源码改动（`git diff` 实测）+ 设备侧产物
+- 源码改动：**3 个文件，+130/-9 行**（RootBridge.java +98/-9、MainActivity.java +14/-2、post_rescan.sh +27/-0）
+- 对应踩坑：见 `W19_PITFALLS.md`（每处变更的坑号已标注）
+
+---
+
+## 一、RootBridge.java（+98/-9）
+
+### 1. 常量（+1）
+```java
+static final String ACCOUNT_BACKUP = GMS_SYS + "/account_backup";
+```
+
+### 2. 机型门（坑：机型门写窄，+1 行）
+```java
+- return EXPECTED_MODEL.equals(model)
++ return (EXPECTED_MODEL.equals(model) || "ROD-W19".equals(model))
+        && EXPECTED_SDK.equals(sdk) && EXPECTED_KERNEL.equals(kernel);
+```
+内核门/SDK 门不动（ROD-W19 内核串逐字符匹配）。
+
+### 3. snapshotAccountViaShell（坑 9+10，新增 +38）
+- 仿 snapshotVendingViaShell：原子 staging（`account_backup.tmp` → mv）
+- 备份集：GMS `databases/` + `shared_prefs/` + GSF `databases/` + `accounts_ce/de.db`
+- **root 直跑**（去 suid 2000 包装——坑 9：应用私有目录 0700，shell 读不了）
+- **快照前 force-stop GMS/GSF + sleep 2**（坑 10：SQLite 撕裂防护；受控单次 ≠ 会话态污染）
+- `NO_ACCOUNT_DATA` 安全门（staging ≤3 文件拒绝覆盖，防空快照毁备份）
+
+### 4. getStatusDirectRoot env 段重写（坑 8，修复2，-4/+10）
+```diff
+- zpid=$(pidof zygote64 ...); _bcp=$(...BOOTCLASSPATH...); export BOOTCLASSPATH="$_bcp"
++ for _p in $(pidof zygote64) $(pidof system_server) 1; do
++   _bcp=$(...BOOTCLASSPATH...); _dbcp=$(...DEX2OATBOOTCLASSPATH...); done
++ export BOOTCLASSPATH="${_bcp:-…}"; export DEX2OATBOOTCLASSPATH="${_dbcp:-…}"
+```
+根因：原实现只导 BOOTCLASSPATH → app_process SIGABRT（tombstone_07）→ 空输出 → UI 橙卡。项目内部两处 env 不一致（unblock_gms.sh 对、Java 内联错）。
+
+### 5. 双保险回读（坑 8，+4）
+```sh
+state_aid=$(grep '^ANDROID_ID=' gms_net.state)
+verified=$(grep UNBLOCK_VERIFIED_OK rodgms_history.log)
+[ -n "$aid" ] || aid="$state_aid"
+```
+
+### 6. 就绪门控探测（坑 12，+8）
+```sh
+boot_ready=$(getprop sys.boot_completed)
+acct_svc=$(service check account | grep -c found)
+gms_pid=$(pidof com.google.android.gms)
+acnt_lines=$(dumpsys account | grep -c 'type=com.google')
+account_ready=0; 四条件全满足 → 1
+```
+
+### 7. KV 输出 + switch 消费（+13）
+`accountBackupReady` / `unblockVerified` / `bootReady` / `accountServiceReady` / `gmsAlive` / `accountPresent` / `accountReady`。
+
+### 8. 动作接线（+10）
+- `snapshot_account` 动作分支
+- `grant_perms`：vending 快照后追加 `snapshotAccountViaShell`
+- `unblock_only`：UNBLOCK_VERIFIED_OK 后追加快照
+- `restore_full`：挂载成功后、应用数据还原（force-stop GMS/GSF → 门控 → cp -a → **动态读双 uid**（坑 11：GMS+GSF 分别从 packages.list，取不到 → `APP_DATA_SKIP_NO_UID` 跳过报错）→ chown → chcon privapp_data_file:c512,c768）→ 才启动 post_rescan
+
+---
+
+## 二、MainActivity.java（+14/-2）
+
+```diff
++ boolean accountBackupFlag = j.optBoolean("accountBackupReady", false);
+...
+- boolean missingId = androidId.isEmpty() || "0".equals(androidId);
++ boolean verified = j.optBoolean("unblockVerified", false);
++ boolean accountReady = j.optBoolean("accountReady", false);
++ boolean missingId = (androidId.isEmpty() || "0".equals(androidId)) && !verified;
+...
++ (accountBackupFlag ? " · 账号已备份" : "")
+...
++ } else if (!accountReady) {
++     setBadge("系统服务就绪中…", …); btnPrimary.setEnabled(false);
++     txtHint.setText("恢复链已完成，账号服务仍在启动…");
+```
+- missingId 双条件（坑 8）：live aid 空**且**无 VERIFIED_OK 才算「待 Checkin」——abort 空输出不再误报
+- 门控分支（坑 12）：恢复链完成但账号服务未就绪 → 「系统服务就绪中…」+ 按钮禁用，就绪后才绿/弹 Play
+
+---
+
+## 三、post_rescan.sh（+33）
+
+`pkill -9 system_server` **之后**：
+1. **机制断言**（坑 7）：`for i in $(seq 1 20); do pidof system_server || break; sleep 1; done`——等旧 system_server 真正死亡才写 accounts（活 AMS 下次写盘会冲掉还原）。CE 可读 ≠ AMS 已死。
+2. **框架 down 窗口还原 accounts_ce/de**（新 AMS 未读盘前，坑 6+7）：
+```sh
+if [ -r /data/system_ce/0/accounts_ce.db ] && [ -s account_backup/accounts_ce.db ]; then
+  cp -f … && chown 1000:1000 && chcon u:object_r:system_data_file:s0   # system 标签，非 privapp
+  echo ACCOUNTS_CE_RESTORED
+else echo ACCOUNTS_CE_SKIP (locked or no backup); fi
+```
+- 门控：CE 可读（用户已解锁）+ 备份存在，否则跳过并报错（不写坏）
+- 顺序修正（评审指出）：不能在 system_server 运行时覆盖 accounts_ce（AMS 内存缓存会冲掉还原）
+
+---
+
+## 四、设备侧产物（不入库）
+
+| 产物 | 说明 |
+|---|---|
+| `dist/network-control.dex` | 从 `tools/HonorNetworkControl.java` 重建（jdk17，7660B）；与 .java 对齐（坑 2：smali 旧版陷阱，build 走 Java 优先） |
+| `dist/RODGmsHelper.apk` | 四次重建（16:51 修复1+2 → 17:0x 快照 root 直跑 → 17:37 就绪门控 → 18:08 审查修正：动态 uid+快照 force-stop+down 窗口断言），签名验证通过 |
+| `/data/local/tmp/gms_sys/account_backup/` | 运行时快照目录（183→192 文件） |
+| `/tmp/opencode/webview/privapp-permissions-google.xml` | 453 条模板（根标签 `<permissions>`，坑 1），staging 用 |
+| `/tmp/opencode/gms/backup_20261216_1620/` | 宿主机黄金副本（回滚用） |
+
+## 五、未改动（git 干净）
+
+`tools/HonorNetworkControl.java/.smali`、`scripts/device/unblock_gms.sh`、`app/build.sh`——dex 重建走既有 .java，unblock 脚本本就正确。
+
+## 六、待提交上游（仓库陷阱，未修）
+
+- `tools/build.sh` 优先 smali.jar 的路径 + `.smali` 旧版——下一个 clone 会拿到旧 dex 重蹈坑 2。**修复方案**：build.sh 改 Java 优先 + smali 同步（列入上游 PR #5）
+- 453 条 XML 模板未入库（列入上游 PR #6）
+
+## 七、APK 版本时间线
+
+| 版本时刻 | 内容 |
+|---|---|
+| 11:52 | v1.2.4：W19 门 + 正确 I18N 配置 + 新 dex + 修复版脚本 assets |
+| 16:51 | 修复1+2 首版（应用数据还原 + 双 BCP env） |
+| 17:0x | snapshot root 直跑修复（suid 包装移除） |
+| 17:37 | 就绪门控（accountReady 四条件） |
+| 18:08 | 审查修正：动态双 uid（坑 11）+ 快照 force-stop（坑 10）+ down 窗口 pidof 断言（坑 7） |

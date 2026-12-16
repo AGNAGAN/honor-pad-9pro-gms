@@ -30,6 +30,7 @@ final class RootBridge {
     static final String GMS_SYS = TMP_DIR + "/gms_sys";
     static final String VENDING_CACHE = GMS_SYS + "/vending_update";
     static final String CHECKIN_BACKUP = GMS_SYS + "/checkin_backup";
+    static final String ACCOUNT_BACKUP = GMS_SYS + "/account_backup";
     static final String LOCK_DIR = TMP_DIR + "/gms_restore.lock";
     static final String STATE_FILE = TMP_DIR + "/gms_restore.state";
     static final String NET_STATE_FILE = TMP_DIR + "/gms_net.state";
@@ -306,7 +307,7 @@ final class RootBridge {
     }
 
     static boolean isCompatDevice(String model, String sdk, String kernel) {
-        return EXPECTED_MODEL.equals(model)
+        return (EXPECTED_MODEL.equals(model) || "ROD-W19".equals(model))
                 && EXPECTED_SDK.equals(sdk)
                 && EXPECTED_KERNEL.equals(kernel);
     }
@@ -366,6 +367,41 @@ final class RootBridge {
     }
 
     /**
+     * Snapshots GMS/GSF app data + system account DBs into ACCOUNT_BACKUP (atomic staging + mv).
+     * Modeled on snapshotVendingViaShell; triggered after unblock/login completion.
+     */
+    static String snapshotAccountViaShell(boolean asRoot) {
+        synchronized (SNAPSHOT_LOCK) {
+            String cmd = "/system/bin/am force-stop com.google.android.gms >/dev/null 2>&1; "
+                    + "/system/bin/am force-stop com.google.android.gsf >/dev/null 2>&1; sleep 2; "
+                    + "stg='" + ACCOUNT_BACKUP + ".tmp'; "
+                    + "rm -rf \"$stg\" && mkdir -p \"$stg/gms_databases\" \"$stg/gms_shared_prefs\" \"$stg/gsf_databases\" && "
+                    + "cp -a /data/user/0/com.google.android.gms/databases/. \"$stg/gms_databases/\" 2>/dev/null; "
+                    + "cp -a /data/user/0/com.google.android.gms/shared_prefs/. \"$stg/gms_shared_prefs/\" 2>/dev/null; "
+                    + "cp -a /data/user/0/com.google.android.gsf/databases/. \"$stg/gsf_databases/\" 2>/dev/null; "
+                    + "cp -f /data/system_ce/0/accounts_ce.db \"$stg/\" 2>/dev/null; "
+                    + "cp -f /data/system_de/0/accounts_de.db \"$stg/\" 2>/dev/null; "
+                    + "cnt=$(find \"$stg\" -type f 2>/dev/null | wc -l); "
+                    + "if [ \"$cnt\" -gt 3 ]; then rm -rf '" + ACCOUNT_BACKUP + "' && mv \"$stg\" '" + ACCOUNT_BACKUP + "' && echo \"SNAPSHOT_OK ($cnt files)\"; "
+                    + "else rm -rf \"$stg\" && echo NO_ACCOUNT_DATA; fi";
+            try {
+                String res;
+                if (asRoot) {
+                    // Root channel (:34567) already executes as uid 0; app-private data dirs are
+                    // 0700-owned by the app uid, so suid-to-shell wrapping (used for vending APK
+                    // staging in /data/app) cannot read them. Run directly as root.
+                    res = sendRootCommand(cmd, 40000).trim();
+                } else {
+                    res = execShell(cmd).trim();
+                }
+                return res.isEmpty() ? "NO_ACCOUNT_DATA" : res;
+            } catch (Exception e) {
+                return "SNAPSHOT_ERR: " + e.getMessage();
+            }
+        }
+    }
+
+    /**
      * Queries complete device status directly over the :34567 root channel without needing Shizuku.
      */
     static JSONObject getStatusDirectRoot(String apkPath, File payloadDir) throws Exception {
@@ -381,15 +417,34 @@ final class RootBridge {
                 + "wl=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys deviceidle whitelist 2>/dev/null | grep -E 'com\\.android\\.vending|com\\.google\\.android\\.gms')\n"
                 + "wl_ok=0; echo \"$wl\" | grep -q 'com\\.android\\.vending' && echo \"$wl\" | grep -q 'com\\.google\\.android\\.gms' && wl_ok=1\n"
                 + "export ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_TZDATA_ROOT=/apex/com.android.tzdata ANDROID_ASSETS=/system/app ANDROID_ROOT=/system ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_STORAGE=/storage\n"
-                + "zpid=$(pidof zygote64 2>/dev/null | awk '{print $1}'); "
-                + "[ -n \"$zpid\" ] && [ -r \"/proc/$zpid/environ\" ] && _bcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-); "
-                + "[ -n \"$_bcp\" ] && export BOOTCLASSPATH=\"$_bcp\"; "
+                + "_bcp=''; _dbcp=''\n"
+                + "for _p in $(pidof zygote64 2>/dev/null) $(pidof system_server 2>/dev/null) 1; do\n"
+                + "  [ -r \"/proc/$_p/environ\" ] || continue\n"
+                + "  [ -z \"$_bcp\" ] && _bcp=$(tr '\\0' '\\n' < \"/proc/$_p/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-)\n"
+                + "  [ -z \"$_dbcp\" ] && _dbcp=$(tr '\\0' '\\n' < \"/proc/$_p/environ\" 2>/dev/null | grep '^DEX2OATBOOTCLASSPATH=' | cut -d= -f2-)\n"
+                + "  [ -n \"$_bcp\" ] && [ -n \"$_dbcp\" ] && break\n"
+                + "done\n"
+                + "export BOOTCLASSPATH=\"${_bcp:-/apex/com.android.art/javalib/core-oj.jar:/system/framework/framework.jar}\"\n"
+                + "export DEX2OATBOOTCLASSPATH=\"${_dbcp:-/apex/com.android.art/javalib/core-oj.jar}\"\n"
                 + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null)\n"
                 + "gms_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=true\" && gms_res=1\n"
                 + "play_res=0; printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=true\" && play_res=1\n"
                 + "gsf_state=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl check-gsf-state 2>/dev/null)\n"
                 + "aid=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^android_id=//p' | head -n 1)\n"
                 + "uncert=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status=//p' | head -n 1)\n"
+                + "state_aid=$(grep -E '^ANDROID_ID=' '" + NET_STATE_FILE + "' 2>/dev/null | head -n 1 | cut -d= -f2-)\n"
+                + "verified=0; grep -q 'UNBLOCK_VERIFIED_OK' '" + HISTORY_LOG + "' 2>/dev/null && verified=1\n"
+                + "[ -n \"$aid\" ] || aid=\"$state_aid\"\n"
+                + "boot_ready=$(getprop sys.boot_completed 2>/dev/null | tr -d '\\r')\n"
+                + "acct_svc=$(service check account 2>/dev/null | grep -c found)\n"
+                + "gms_pid=$(pidof com.google.android.gms 2>/dev/null | head -n1)\n"
+                + "acnt_lines=$(dumpsys account 2>/dev/null | grep -c 'type=com.google')\n"
+                + "account_ready=0; [ \"$boot_ready\" = 1 ] && [ \"$acct_svc\" -ge 1 ] && [ -n \"$gms_pid\" ] && [ \"$acnt_lines\" -ge 1 ] && account_ready=1\n"
+                + "echo \"__KV__:bootReady=$boot_ready\"\n"
+                + "echo \"__KV__:accountServiceReady=$acct_svc\"\n"
+                + "echo \"__KV__:gmsAlive=$([ -n \"$gms_pid\" ] && echo 1 || echo 0)\"\n"
+                + "echo \"__KV__:accountPresent=$acnt_lines\"\n"
+                + "echo \"__KV__:accountReady=$account_ready\"\n"
                 + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
                 + "echo \"__KV__:mounted=$mounted\"\n"
                 + "echo \"__KV__:gmsVersion=$gms_ver\"\n"
@@ -399,6 +454,9 @@ final class RootBridge {
                 + "echo \"__KV__:glReady=$([ -x '" + GL_BIN + "' ] && echo 1 || echo 0)\"\n"
                 + "echo \"__KV__:gmsSysReady=$([ -f '" + GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk' ] && echo 1 || echo 0)\"\n"
                 + "echo \"__KV__:checkinBackupReady=$([ -s '" + CHECKIN_BACKUP + "/gservices.db' ] && echo 1 || echo 0)\"\n"
+                + "acnt_cnt=$(find '" + ACCOUNT_BACKUP + "' -type f 2>/dev/null | wc -l); "
+                + "echo \"__KV__:accountBackupReady=$([ \"$acnt_cnt\" -gt 3 ] && echo 1 || echo 0)\"\n"
+                + "echo \"__KV__:unblockVerified=$verified\"\n"
                 + "echo \"__KV__:restoreState=$(awk -F= '/^STATE=/{print $2; exit}' '" + STATE_FILE + "' 2>/dev/null)\"\n"
                 + "echo \"__KV__:whitelisted=$wl_ok\"\n"
                 + "echo \"__KV__:gmsRestricted=$gms_res\"\n"
@@ -440,6 +498,13 @@ final class RootBridge {
                 case "glReady": j.put("glReady", "1".equals(v)); break;
                 case "gmsSysReady": j.put("gmsSysReady", "1".equals(v)); break;
                 case "checkinBackupReady": j.put("checkinBackupReady", "1".equals(v)); break;
+                case "accountBackupReady": j.put("accountBackupReady", "1".equals(v)); break;
+                case "unblockVerified": j.put("unblockVerified", "1".equals(v)); break;
+                case "bootReady": j.put("bootReady", "1".equals(v)); break;
+                case "accountServiceReady": j.put("accountServiceReady", v); break;
+                case "gmsAlive": j.put("gmsAlive", "1".equals(v)); break;
+                case "accountPresent": j.put("accountPresent", v); break;
+                case "accountReady": j.put("accountReady", "1".equals(v)); break;
                 case "whitelisted": j.put("whitelisted", "1".equals(v)); break;
                 case "gmsRestricted": j.put("gmsRestricted", "1".equals(v)); break;
                 case "playRestricted": j.put("playRestricted", "1".equals(v)); break;
@@ -464,14 +529,19 @@ final class RootBridge {
             sendRootCommand(sync, 10000);
             return snapshotVendingViaShell(true);
         }
+        if ("snapshot_account".equals(action)) {
+            sendRootCommand(sync, 10000);
+            return snapshotAccountViaShell(true);
+        }
         if ("grant_perms".equals(action)) {
             sendRootCommand(sync, 10000);
             String snap = snapshotVendingViaShell(true);
+            String acctSnap = snapshotAccountViaShell(true);
             String g = sendRootCommand(
                     "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
                             + "/data/local/tmp/suid 2000 2000 /system/bin/sh '" + TMP_DIR + "/grant_perms_shell.sh'",
                     20000);
-            return "SNAPSHOT: " + snap + "\n" + g;
+            return "SNAPSHOT: " + snap + "\nACCOUNT_SNAPSHOT: " + acctSnap + "\n" + g;
         }
         if ("unblock_only".equals(action)) {
             String lockRes = sendRootCommand(
@@ -494,7 +564,8 @@ final class RootBridge {
                     return "ERR: 放行或 Checkin 未通过，请检查日志\n" + unblockOut + permsOut;
                 }
                 sendRootCommand("printf 'STATE=DONE\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
-                return "UNBLOCK_OK\n" + unblockOut + permsOut;
+                String acctSnap = snapshotAccountViaShell(true);
+                return "UNBLOCK_OK\n" + unblockOut + permsOut + "\nACCOUNT_SNAPSHOT: " + acctSnap;
             } finally {
                 sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
             }
@@ -531,11 +602,29 @@ final class RootBridge {
                     sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                     return "ERR: 挂载失败: " + m;
                 }
+                // Restore GMS/GSF app data (dbs + prefs) from ACCOUNT_BACKUP after mount, before rescan.
+                // Gate: user must be unlocked; skip (report) otherwise. force-stop releases any live DB handles.
+                String appDataRestore = "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
+                        + "/system/bin/am force-stop com.google.android.gms >/dev/null 2>&1; "
+                        + "/system/bin/am force-stop com.google.android.gsf >/dev/null 2>&1; "
+                        + "if [ -d /data/user/0 ] && [ -r /data/system_ce/0/accounts_ce.db ] && [ -d '" + ACCOUNT_BACKUP + "/gms_databases' ]; then "
+                        + "mkdir -p /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases; "
+                        + "cp -a '" + ACCOUNT_BACKUP + "/gms_databases/.' /data/user/0/com.google.android.gms/databases/ 2>/dev/null; "
+                        + "cp -a '" + ACCOUNT_BACKUP + "/gms_shared_prefs/.' /data/user/0/com.google.android.gms/shared_prefs/ 2>/dev/null; "
+                        + "cp -a '" + ACCOUNT_BACKUP + "/gsf_databases/.' /data/user/0/com.google.android.gsf/databases/ 2>/dev/null; "
+                        + "gu=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); "
+                        + "gs=$(awk '/^com\\.google\\.android\\.gsf / {print $2; exit}' /data/system/packages.list 2>/dev/null); "
+                        + "if [ -z \"$gu\" ] || [ -z \"$gs\" ]; then echo APP_DATA_SKIP_NO_UID; exit 0; fi; "
+                        + "chown -R \"$gu:$gu\" /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs 2>/dev/null; "
+                        + "chown -R \"$gs:$gs\" /data/user/0/com.google.android.gsf/databases 2>/dev/null; "
+                        + "chcon -R u:object_r:privapp_data_file:s0:c512,c768 /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases 2>/dev/null; "
+                        + "echo APP_DATA_RESTORED; else echo APP_DATA_SKIP_LOCKED_OR_NO_BACKUP; fi";
+                String appRestoreOut = sendRootCommand(appDataRestore, 30000);
                 sendRootCommand(
                         "rm -f '" + POST_LOG + "'; "
                                 + "setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
                         10000);
-                return "RESCAN_STARTED";
+                return "RESCAN_STARTED" + (appRestoreOut.trim().isEmpty() ? "" : " | " + appRestoreOut.trim());
             } catch (Exception e) {
                 sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
                 return "ERR: " + e.getMessage();

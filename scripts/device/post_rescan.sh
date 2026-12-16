@@ -62,6 +62,41 @@ chmod 644 "$LOG" 2>/dev/null || true
 set_state "RESCANNING"
 
 pkill -9 system_server
+
+# Mechanism guarantee (not experience): wait until the old system_server is truly dead
+# before touching accounts — a live AMS would flush its stale in-memory copy over the
+# restore on its next write. pidof-absence is the assertion; CE readability alone is not enough.
+for i in $(seq 1 20); do
+  pidof system_server >/dev/null 2>&1 || break
+  sleep 1
+done
+
+# --- Account restore in the framework-down window (AMS dead, new AMS not yet reading) ---
+# Gate: CE storage must be readable (user unlocked) and backup must exist; skip+report otherwise.
+# Label/owner: system DBs -> system:system system_data_file (NOT privapp label).
+if [ -r /data/system_ce/0/accounts_ce.db ] && [ -s /data/local/tmp/gms_sys/account_backup/accounts_ce.db ]; then
+  if cp -f /data/local/tmp/gms_sys/account_backup/accounts_ce.db /data/system_ce/0/accounts_ce.db 2>/dev/null \
+    && chown 1000:1000 /data/system_ce/0/accounts_ce.db 2>/dev/null \
+    && chcon u:object_r:system_data_file:s0 /data/system_ce/0/accounts_ce.db 2>/dev/null; then
+    echo "ACCOUNTS_CE_RESTORED" >> "$LOG"
+  else
+    echo "ACCOUNTS_CE_RESTORE_FAILED" >> "$LOG"
+  fi
+else
+  echo "ACCOUNTS_CE_SKIP (locked or no backup)" >> "$LOG"
+fi
+if [ -r /data/system_de/0/accounts_de.db ] && [ -s /data/local/tmp/gms_sys/account_backup/accounts_de.db ]; then
+  if cp -f /data/local/tmp/gms_sys/account_backup/accounts_de.db /data/system_de/0/accounts_de.db 2>/dev/null \
+    && chown 1000:1000 /data/system_de/0/accounts_de.db 2>/dev/null \
+    && chcon u:object_r:system_data_file:s0 /data/system_de/0/accounts_de.db 2>/dev/null; then
+    echo "ACCOUNTS_DE_RESTORED" >> "$LOG"
+  else
+    echo "ACCOUNTS_DE_RESTORE_FAILED" >> "$LOG"
+  fi
+else
+  echo "ACCOUNTS_DE_SKIP (locked or no backup)" >> "$LOG"
+fi
+
 sleep 12
 
 for i in $(seq 1 60); do
