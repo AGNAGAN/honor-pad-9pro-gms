@@ -53,15 +53,21 @@ LOCK=/data/local/tmp/gms_restore.lock
 
 # M7: Standalone must create lock (atomic mkdir); App callers already hold LOCK.
 SELF_LOCK=0
+LOCK_TOKEN=""
 if [ "$STANDALONE" -eq 1 ]; then
   if mkdir "$LOCK" 2>/dev/null; then
     SELF_LOCK=1
+    # M7 v4: Write ts + token so App-side stale detection and ownership check work.
+    date +%s > "$LOCK/ts" 2>/dev/null || true
+    LOCK_TOKEN="post_rescan_$$_$(date +%s)"
+    echo "$LOCK_TOKEN" > "$LOCK/token" 2>/dev/null || true
   else
     echo "POST_RESCAN_LOCK_BUSY — another standalone instance running, aborting" >&2
     exit 1
   fi
 fi
-trap '[ -n "$SELF_LOCK" ] && [ "$SELF_LOCK" -eq 1 ] && rm -rf "$LOCK"' EXIT
+# M7 v4: Only release lock if we still own it (token matches).
+trap 'if [ "$SELF_LOCK" -eq 1 ] && [ -f "$LOCK/token" ] && [ "$(cat "$LOCK/token" 2>/dev/null)" = "$LOCK_TOKEN" ]; then rm -rf "$LOCK"; fi' EXIT
 
 rm -f /data/local/tmp/gms_net.state 2>/dev/null || true
 if [ -f "$LOG" ]; then
