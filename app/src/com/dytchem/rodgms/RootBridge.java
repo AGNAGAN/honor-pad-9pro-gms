@@ -128,19 +128,25 @@ final class RootBridge {
         StringBuilder out = new StringBuilder();
         String marker = "__RCMD_" + System.nanoTime() + "__";
         boolean markerFound = false;
+        boolean markerOk = false;
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", GL_PORT), 3000);
             s.setSoTimeout(timeoutMs);
             OutputStream os = s.getOutputStream();
-            String payload = cmd + "\necho " + marker + "\nexit\n";
+            // H4: Wrap in subshell so early exit 0 inside cmd doesn't skip the marker.
+            // Reader checks for "marker rc=0" as success; any other rc = failure.
+            String payload = "{ " + cmd + "; }\necho " + marker + " rc=$?\nexit\n";
             os.write(payload.getBytes(StandardCharsets.UTF_8));
             os.flush();
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    if (line.contains(marker)) {
+                    if (line.contains(marker + " rc=")) {
                         markerFound = true;
+                        if (line.contains(marker + " rc=0")) {
+                            markerOk = true;
+                        }
                         break;
                     }
                     if (line.startsWith("sh: can't find tty fd")
@@ -161,8 +167,11 @@ final class RootBridge {
             if (out.length() == 0) {
                 throw new java.io.IOException("Root channel EOF without output — gl_sdy may have died mid-command");
             }
-            // Command exited early (e.g. NO_GMS_SYS, MOUNT_FAILED, APP_DATA_SKIP_*) before
-            // printing the marker. Return partial output; callers check their own error markers.
+            // Partial output without marker — command exited early before marker.
+            // Callers check their own error markers (NO_GMS_SYS, MOUNT_FAILED, etc.)
+        } else if (!markerOk) {
+            // Marker found but rc != 0 — command failed.
+            // Still return output so callers can parse error markers.
         }
         return out.toString();
     }

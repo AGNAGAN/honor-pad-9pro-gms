@@ -43,8 +43,9 @@ rtest(){
 }
 
 # M12: Shared lock (mkdir-based, stale >5min stolen); released via trap on EXIT.
+# M12 v2: Only steal if ts file exists AND is old (missing ts = race window, don't steal).
 LOCKDIR="$HOME/gms/.root-on.lock"
-if [ -d "$LOCKDIR" ]; then
+if [ -d "$LOCKDIR" ] && [ -f "$LOCKDIR/ts" ]; then
   lock_ts=$(cat "$LOCKDIR/ts" 2>/dev/null || echo 0)
   now=$(date +%s 2>/dev/null || echo 0)
   if [ $((now - lock_ts)) -gt 300 ]; then
@@ -118,14 +119,23 @@ if rhas; then
 else
   # Invariant 2: if SELinux is already Permissive but :34567 is closed,
   # refuse re-exploitation (would trigger kernel panic on second GhostLock run).
+  # M11: Capture getenforce output via rish with marker (rtest only returns exit code,
+  # not the command's stdout — using rtest "getenforce" would always succeed).
   selinux_state="unknown"
   for _try in 1 2 3; do
-    selinux_state=$(rtest "getenforce" 2>/dev/null || echo "unknown")
-    [ "$selinux_state" != "unknown" ] && break
+    _raw=$("$RISH" </dev/null -c 'getenforce 2>/dev/null' 2>/dev/null)
+    if [ -n "$_raw" ]; then
+      selinux_state="$_raw"
+      break
+    fi
     sleep 0.5
   done
   if [ "$selinux_state" = "Permissive" ]; then
     ERR "SELinux 已是 Permissive 但 :34567 未开——疑似上次提权残留，为防重复提权触发内核重启，请重启平板后再运行"
+    exit 3
+  fi
+  if [ "$selinux_state" != "Enforcing" ] && [ "$selinux_state" != "Permissive" ]; then
+    ERR "无法确定 SELinux 状态（got: '$selinux_state'）——拒绝提权以防不变量 2 违反，请重启后再试"
     exit 3
   fi
   nohup "$RISH" </dev/null -c "cd /data/local/tmp; export KSU_RUNDIR=/data/local/tmp/glrun_sdy; export SLIDE_MCAST_SHIFT=15; export SLIDE_MCAST_OPT=44; exec $EXP </dev/null >/data/local/tmp/gl.log 2>&1" </dev/null >/dev/null 2>&1 &
