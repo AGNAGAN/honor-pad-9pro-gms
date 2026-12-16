@@ -113,14 +113,17 @@ public class HonorNetworkControl {
     private static void printGsfState() {
         String androidId = "0";
         String uncertified = "unknown";
+        String expiry = "0";
         try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
                 GSERVICES_DB_PATH, null, SQLiteDatabase.OPEN_READONLY)) {
             androidId = queryMainValue(db, "android_id", "0");
             uncertified = queryMainValue(db, "uncertified_status", "0");
+            expiry = queryMainValue(db, "uncertified_status_expiration_time_ms", "0");
         } catch (Exception ignored) {
         }
         System.out.println("android_id=" + androidId);
         System.out.println("uncertified_status=" + uncertified);
+        System.out.println("uncertified_status_expiration_time_ms=" + expiry);
     }
 
     private static int parseUidArg(String s) {

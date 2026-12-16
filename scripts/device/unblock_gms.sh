@@ -86,12 +86,20 @@ read_android_id() {
   /system/bin/app_process /system/bin HonorNetworkControl check-android-id 2>/dev/null | sed -n 's/^android_id=//p' | head -n 1
 }
 
+read_gsf_state() {
+  GSF_STATE_OUT=$(/system/bin/app_process /system/bin HonorNetworkControl check-gsf-state 2>/dev/null || true)
+  UNCERTIFIED_STATUS=$(printf "%s\n" "$GSF_STATE_OUT" | sed -n 's/^uncertified_status=//p' | head -n 1)
+  UNCERTIFIED_EXPIRY_MS=$(printf "%s\n" "$GSF_STATE_OUT" | sed -n 's/^uncertified_status_expiration_time_ms=//p' | head -n 1)
+}
+
 BACKUP_DIR="/data/local/tmp/gms_sys/checkin_backup"
 GSERV_DB="/data/user/0/com.google.android.gsf/databases/gservices.db"
 TOKEN_FILE="/data/user/0/com.google.android.gms/files/checkin_id_token"
 PSTATE_FILE="/data/user/0/com.google.android.gms/files/checkin/shared/persistent_state_data_store.pb"
 NET_STATE="/data/local/tmp/gms_net.state"
 HIST="/data/local/tmp/rodgms_history.log"
+ROTATE_MARGIN_MS=21600000
+ROTATE_FAILED=0
 
 ANDROID_ID=$(printf "%s\n" "$PACKETS_OUT" | sed -n 's/^android_id=//p' | head -n 1)
 ANDROID_ID=${ANDROID_ID:-0}
@@ -139,6 +147,48 @@ if [ "$ANDROID_ID" = "0" ] || [ -z "$ANDROID_ID" ]; then
   echo "CHECKIN_ANDROID_ID_AFTER=$ANDROID_ID"
 fi
 
+# The uncertified-device registration grace is a Google-issued ~25h window.
+# When it is expired/denied/near expiry, rotate the local check-in identity
+# (only GMS checkin files + Play Store ID cache; no app data or account data)
+# so the next check-in receives a fresh ~25h window. FORCE_ROTATE=1 forces it.
+read_gsf_state
+UNCERTIFIED_STATUS=${UNCERTIFIED_STATUS:-unknown}
+NOW_MS=$(( $(date +%s 2>/dev/null || echo 0) * 1000 ))
+ROTATE_NEEDED=0
+ROTATE_REASON=""
+if [ -z "$ANDROID_ID" ] || [ "$ANDROID_ID" = "0" ]; then
+  ROTATE_NEEDED=1
+  ROTATE_REASON="missing-id"
+fi
+if [ "$UNCERTIFIED_STATUS" != "1" ]; then
+  ROTATE_NEEDED=1
+  ROTATE_REASON="${ROTATE_REASON:+$ROTATE_REASON,}status=${UNCERTIFIED_STATUS}"
+fi
+if [ -z "$UNCERTIFIED_EXPIRY_MS" ] || [ "$UNCERTIFIED_EXPIRY_MS" = "0" ]; then
+  ROTATE_NEEDED=1
+  ROTATE_REASON="${ROTATE_REASON:+$ROTATE_REASON,}no-expiry"
+elif [ "$NOW_MS" -gt 0 ] && [ $((UNCERTIFIED_EXPIRY_MS - NOW_MS)) -lt "$ROTATE_MARGIN_MS" ]; then
+  ROTATE_NEEDED=1
+  ROTATE_REASON="${ROTATE_REASON:+$ROTATE_REASON,}expiring-soon"
+fi
+if [ "${FORCE_ROTATE:-0}" = "1" ]; then
+  ROTATE_NEEDED=1
+  ROTATE_REASON="forced"
+fi
+if [ "$ROTATE_NEEDED" -eq 1 ]; then
+  echo "=== GSF GRACE REFRESH (reason=$ROTATE_REASON) ==="
+  if GSF_OLD_ID="$ANDROID_ID" /system/bin/sh /data/local/tmp/gsf_rotate.sh; then
+    echo "GSF_GRACE_REFRESHED"
+  else
+    ROTATE_FAILED=1
+    echo "GSF_GRACE_REFRESH_FAILED"
+  fi
+  ANDROID_ID=$(read_android_id)
+  ANDROID_ID=${ANDROID_ID:-0}
+  read_gsf_state
+  UNCERTIFIED_STATUS=${UNCERTIFIED_STATUS:-unknown}
+fi
+
 if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ -s "$GSERV_DB" ]; then
   mkdir -p "$BACKUP_DIR" 2>/dev/null || true
   cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null || true
@@ -164,35 +214,36 @@ if [ "$RECHECK_BAD" -eq 1 ]; then
   run_unblock_pass
 fi
 
-GSF_STATE_OUT=$(/system/bin/app_process /system/bin HonorNetworkControl check-gsf-state 2>/dev/null || true)
-UNCERTIFIED_STATUS=$(printf "%s\n" "$GSF_STATE_OUT" | sed -n 's/^uncertified_status=//p' | head -n 1)
+read_gsf_state
 UNCERTIFIED_STATUS=${UNCERTIFIED_STATUS:-unknown}
+UNCERTIFIED_EXPIRY_MS=${UNCERTIFIED_EXPIRY_MS:-0}
 
 {
   printf "GMS_RESTRICTED=%s\n" "$GMS_RES"
   printf "PLAY_RESTRICTED=%s\n" "$PLAY_RES"
   printf "ANDROID_ID=%s\n" "$ANDROID_ID"
   printf "UNCERTIFIED_STATUS=%s\n" "$UNCERTIFIED_STATUS"
+  printf "UNCERTIFIED_EXPIRY_MS=%s\n" "$UNCERTIFIED_EXPIRY_MS"
   printf "UPDATED=%s\n" "$(date +%s 2>/dev/null || echo 0)"
 } > "$NET_STATE" 2>/dev/null || true
 chmod 644 "$NET_STATE" 2>/dev/null || true
 
 {
-  printf "[%s] UNBLOCK policy_rc=%s gms_res=%s play_res=%s android_id=%s uncert=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$POLICY_RC" "$GMS_RES" "$PLAY_RES" "$ANDROID_ID" "$UNCERTIFIED_STATUS"
+  printf "[%s] UNBLOCK policy_rc=%s gms_res=%s play_res=%s android_id=%s uncert=%s expiry_ms=%s rotate_failed=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$POLICY_RC" "$GMS_RES" "$PLAY_RES" "$ANDROID_ID" "$UNCERTIFIED_STATUS" "$UNCERTIFIED_EXPIRY_MS" "$ROTATE_FAILED"
 } >> "$HIST" 2>/dev/null || true
 if [ -f "$HIST" ] && [ "$(wc -l < "$HIST" 2>/dev/null || echo 0)" -gt 350 ]; then
   tail -n 250 "$HIST" > "$HIST.tmp" 2>/dev/null && mv -f "$HIST.tmp" "$HIST" 2>/dev/null || true
 fi
 chmod 644 "$HIST" 2>/dev/null || true
 
-if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ] && [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ]; then
+if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ] && [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ "$ROTATE_FAILED" -eq 0 ]; then
   if [ -f /data/local/tmp/rod_needs_review.flag ]; then
     rm -f /data/local/tmp/rod_needs_review.flag
     /data/local/tmp/suid 2000 2000 /system/bin/cmd notification post -S bigtext -t "Google 服务已恢复" "rod_gms_done" "GMS 挂载、Play 商店及网络放行已完成，可直接打开使用。" >/dev/null 2>&1 || true
   fi
-  echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS"
+  echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS expiry_ms=$UNCERTIFIED_EXPIRY_MS"
   exit 0
 fi
 
-echo "UNBLOCK_VERIFY_FAILED policy_rc=$POLICY_RC gms_restricted=$GMS_RES play_restricted=$PLAY_RES android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS"
+echo "UNBLOCK_VERIFY_FAILED policy_rc=$POLICY_RC gms_restricted=$GMS_RES play_restricted=$PLAY_RES android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS expiry_ms=$UNCERTIFIED_EXPIRY_MS rotate_failed=$ROTATE_FAILED"
 exit 1

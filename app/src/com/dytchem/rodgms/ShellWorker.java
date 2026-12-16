@@ -203,12 +203,15 @@ public class ShellWorker extends IShellWorker.Stub {
             String netUpdated = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "UPDATED");
             String netAid = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "ANDROID_ID");
             String netUncert = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "UNCERTIFIED_STATUS");
+            String netExpiry = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "UNCERTIFIED_EXPIRY_MS");
             if (!isStateFreshThisBoot(netUpdated)) {
                 netAid = "";
                 netUncert = "unknown";
+                netExpiry = "0";
             }
             j.put("androidId", netAid);
             j.put("uncertifiedStatus", netUncert.isEmpty() ? "unknown" : netUncert);
+            j.put("uncertifiedExpiryMs", netExpiry.isEmpty() ? "0" : netExpiry);
             j.put("lockActive", RootBridge.isLockActiveJava());
             j.put("postLogTail", RootBridge.readTail(RootBridge.POST_LOG, 20));
             j.put("compatOk", RootBridge.isCompatDevice(model, sdk, kernel));
@@ -249,7 +252,7 @@ public class ShellWorker extends IShellWorker.Stub {
                 String g = RootBridge.execShell("sh '" + RootBridge.TMP_DIR + "/grant_perms_shell.sh'");
                 return "SNAPSHOT: " + snap + "\n" + g;
             }
-            if ("unblock_only".equals(action)) {
+            if ("unblock_only".equals(action) || "rotate_grace".equals(action)) {
                 if (!acquireLock()) {
                     return "BUSY: 已有恢复任务正在运行，请稍候";
                 }
@@ -258,7 +261,8 @@ public class ShellWorker extends IShellWorker.Stub {
                     writeState("UNBLOCKING");
                     startGhostLockIfNeeded();
                     StringBuilder log = new StringBuilder();
-                    String unblockOut = RootBridge.sendRootCommand("sh '" + RootBridge.TMP_DIR + "/unblock_gms.sh'", 45000);
+                    String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
+                    String unblockOut = RootBridge.sendRootCommand(force + "sh '" + RootBridge.TMP_DIR + "/unblock_gms.sh'", 120000);
                     log.append(unblockOut);
                     log.append(RootBridge.execShell("sh '" + RootBridge.TMP_DIR + "/grant_perms_shell.sh'"));
                     log.append(RootBridge.sendRootCommand(RootBridge.hardenAndEscapeRootCmd(), 10000));

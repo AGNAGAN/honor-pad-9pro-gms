@@ -36,6 +36,7 @@ Abort if `uname -r` differs; GhostLock uses hardcoded kernel offsets and `CONFIG
 | `scripts/device/unblock_gms.sh` | `/data/local/tmp/unblock_gms.sh` | Dynamically resolves GMS/Play UIDs from `/data/system/packages.list` and unblocks HAware |
 | `scripts/device/grant_perms_shell.sh` | `/data/local/tmp/grant_perms_shell.sh` | Grants missing runtime permissions + adds both packages to `deviceidle whitelist` |
 | `scripts/device/post_rescan.sh` | `/data/local/tmp/post_rescan.sh` | Cgroup-escaped rescan, offline `vending_update` split restore, unblock, perms, `:34567` firewall, auto-relaunch APK |
+| `scripts/device/gsf_rotate.sh` | `/data/local/tmp/gsf_rotate.sh` | Called by `unblock_gms.sh` when `uncertified_status`/expiry needs renewal: rotates only GMS/GSF checkin identity, clears Play's cached GSF ID + compliance caches, triggers `CHECKIN_NOW`, refreshes `/data/local/tmp/gms_sys/checkin_backup`; never clears app/account data |
 | `scripts/termux/*` | `~/gms/` (optional fallback) | Termux CLI fallback if standalone APK is not used (avoid running `Termux:Boot` concurrently with APK) |
 
 ## 4. Verification Matrix
@@ -52,5 +53,6 @@ Run all checks after recovery:
 4. **Hardening state**:
    - External access to `:34567` blocked (`iptables -S INPUT | grep 34567`), while `gl_sdy` stays alive and `SELinux` remains `Permissive`.
 5. **Auth & Checkin health**:
-   - Without PII exposure: `gservices.db` `main` table contains a non-empty `android_id` row.
+   - Without PII exposure: `gservices.db` `main` table contains a non-empty `android_id`, `uncertified_status` and `uncertified_status_expiration_time_ms` row; `uncertified_status=1` with expiry in the future is the temporary grace window.
+   - `gsf_rotate.sh` (auto when status != 1 or remaining < 6h, or via `FORCE_ROTATE=1`) produces a new GSF ID and `GSF_ROTATE_OK` while leaving accounts/app data intact.
    - Launching Play Store reaches `AssetBrowserActivity` and installs an app cleanly without `UnregisteredOnApiConsole`, `BadAuthentication`, or `HAware Block`.
