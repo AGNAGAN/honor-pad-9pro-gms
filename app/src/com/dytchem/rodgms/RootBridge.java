@@ -644,8 +644,7 @@ final class RootBridge {
         extractAssetsToDir(apkPath, payloadDir);
         String cmd = "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true\n"
                 + buildRootAssetCopyCmd(payloadDir) + "\n"
-                + "mounted=0; [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && "
-                + "/data/local/tmp/suid 2000 2000 /system/bin/pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && mounted=1\n"
+                + "mounted=0; [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && grep -q 'gms_sys' /proc/self/mountinfo && mounted=1\n"
                 + "gms_ver=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                 + "vend_ver=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                 + "gms_uid=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); gms_uid=${gms_uid:-10223}\n"
@@ -823,8 +822,7 @@ final class RootBridge {
         if ("restore_full".equals(action)) {
             String chk = sendRootCommand(
                     "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
-                            + "[ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && "
-                            + "/data/local/tmp/suid 2000 2000 /system/bin/pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && echo MOUNTED || echo UNMOUNTED",
+                            + "if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && grep -q 'gms_sys' /proc/self/mountinfo; then echo MOUNTED; else echo UNMOUNTED; fi",
                     10000);
             if (chk.contains("MOUNTED")) {
                 return "ALREADY_MOUNTED";
@@ -843,7 +841,7 @@ final class RootBridge {
                                 + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=$rc1 rc2=$rc2; exit 0; fi; "
                                 + "[ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
                                 + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ] "
-                                + "&& mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
+                                + "&& grep -q 'gms_sys' /proc/self/mountinfo && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                 if (m.contains("NO_GMS_SYS")) {
                     try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
                     return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
