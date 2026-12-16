@@ -4,15 +4,17 @@
 - 审查范围：3 Java 源文件 + 7 shell 脚本 + 2 C/构建 + Manifest，共 3508 行
 - 复核方法：逐项对照当前工作树源码、AGENTS.md 不变量与实际调用链，修正原报告中的误报、严重度偏差与不可行修复建议
 - 状态标记：✅ 真需修复；⚠️ 条件成立/可选加固；❌ 误报或无需修改；⬇️ 降级
-- **修复状态（2026-12-16 commit 4f6d8ed + 二轮返工）**：阶段 1+2 全部 23 项已修复（H1-H6 + M1-M14 + L7/L9/L12），含两轮返工修正：
-  - H4：子 shell 包裹 + `rc=$?` 显式标记（部分输出返回，marker rc=0=成功）
-  - M7：`$#` 区分 standalone（裸调用/arg=none）与 App 调用
-  - M11：直接 rish 捕获 getenforce 输出 + 未知状态拒绝提权
-  - M12：ts 缺失不视为过期（竞态窗口不抢锁）
-  - M5：明确 `ACCOUNT_SNAPSHOT_SKIPPED_NO_ROOT_PORT` 降级标记
-  - M9：备份循环逐文件 tmp+mv+非空验证
-  - M10：成功路径写入验证 + `BACKUP_FAIL` 警告
+- **修复状态（2026-12-16 commit f6cfd5f + 三轮返工）**：阶段 1+2 全部 23 项已修复（H1-H6 + M1-M14 + L7/L9/L12），含三轮返工修正：
+  - H4：`( cmd )` 真实子 shell（exit 0 仅退出子 shell，marker 必打印）；无 marker = 连接断→抛异常
+  - M7：standalone 锁写 ts+token；末尾校验 token 归属后释放
+  - M11：直接 rish 捕获 getenforce 输出；未知状态拒绝提权
+  - M12：token 归属校验释放锁；陈旧阈值 10min；ts 在 mkdir 后立即写入
+  - M5：`ACCOUNT_SNAPSHOT_SKIPPED_NO_ROOT_PORT` 降级标记
+  - M9：6 个关键文件全部 tmp+mv+非空验证
+  - M10：先删旧备份再写，`-s` 校验有效；`BACKUP_FAIL` 警告
+  - M6：`cleanupLockSilently()` 确保锁清理不因 sendRootCommand 异常跳过
   - M2：超时 15s→30s（基本通过，未拆分）
+  - unblock_gms.sh：checkin_backup 写入先删旧+无 `|| true` 吞
   APK 已重建验证
 
 ## 一、复核结论摘要

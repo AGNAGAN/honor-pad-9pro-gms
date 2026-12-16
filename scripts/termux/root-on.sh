@@ -42,14 +42,14 @@ rtest(){
   return 1
 }
 
-# M12: Shared lock (mkdir-based, stale >5min stolen); released via trap on EXIT.
-# M12 v2: Only steal if ts file exists AND is old (missing ts = race window, don't steal).
+# M12 v3: Shared lock with token ownership; stale >10min stolen; trap verifies ownership.
 LOCKDIR="$HOME/gms/.root-on.lock"
+LOCK_TOKEN="root_on_$$_$(date +%s)"
 if [ -d "$LOCKDIR" ] && [ -f "$LOCKDIR/ts" ]; then
   lock_ts=$(cat "$LOCKDIR/ts" 2>/dev/null || echo 0)
   now=$(date +%s 2>/dev/null || echo 0)
-  if [ $((now - lock_ts)) -gt 300 ]; then
-    WARN "Stale lock detected (>5min), stealing..."
+  if [ $((now - lock_ts)) -gt 600 ]; then
+    WARN "Stale lock detected (>10min), stealing..."
     rm -rf "$LOCKDIR"
   fi
 fi
@@ -57,8 +57,11 @@ if ! mkdir "$LOCKDIR" 2>/dev/null; then
   ERR "另一个 root-on.sh 实例正在运行，请等待完成后再试"
   exit 5
 fi
+# Write ts + token immediately after mkdir (before any work) to close crash window.
 date +%s > "$LOCKDIR/ts" 2>/dev/null || true
-trap 'rm -rf "$LOCKDIR"' EXIT
+echo "$LOCK_TOKEN" > "$LOCKDIR/token" 2>/dev/null || true
+# M12 v3: Only release if we still own the lock (token matches).
+trap '[ -f "$LOCKDIR/token" ] && [ "$(cat "$LOCKDIR/token" 2>/dev/null)" = "$LOCK_TOKEN" ] && rm -rf "$LOCKDIR"' EXIT
 
 
 shizuku_ok(){ "$RISH" </dev/null -c "id" 2>/dev/null | grep -F "uid=2000" >/dev/null; }

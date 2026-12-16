@@ -109,8 +109,8 @@ for f in "$GSERV_DB" "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE" "$GSF_LEGACY_XM
   fi
 done
 
-# M9 v3: Verify critical files were backed up non-empty before proceeding.
-for _check in "$GSERV_DB:$PREV_DIR/gservices.db" "$TOKEN_FILE:$PREV_DIR/checkin_id_token" "$CHECKIN_XML:$PREV_DIR/Checkin.xml"; do
+# M9 v4: Verify ALL critical identity files were backed up non-empty before proceeding.
+for _check in "$GSERV_DB:$PREV_DIR/gservices.db" "$CHECKIN_XML:$PREV_DIR/Checkin.xml" "$TOKEN_FILE:$PREV_DIR/checkin_id_token" "$PSTATE_FILE:$PREV_DIR/persistent_state_data_store.pb" "$GSF_LEGACY_XML:$PREV_DIR/CheckinService.xml" "$GSF_LEGACY_TOKEN:$PREV_DIR/security_token"; do
   _src="${_check%%:*}"
   _bak="${_check##*:}"
   if [ -s "$_src" ] && [ ! -s "$_bak" ]; then
@@ -204,9 +204,10 @@ stop_apps
 rm -rf "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
 
 mkdir -p "$BACKUP_DIR" 2>/dev/null || true
-# M10: Verify backup writes are non-empty; on failure, report but don't abort
-# (old checkin_backup is still valid — new identity just won't be backed up).
+# M10 v2: Remove old backup files first, so -s check after write is valid
+# (if old non-empty file exists, cp/mv failure leaves it → -s true → no warning).
 BACKUP_FAIL=0
+rm -f "$BACKUP_DIR/gservices.db" "$BACKUP_DIR/checkin_id_token" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null || true
 if [ -s "$GSERV_DB" ]; then
   cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null
   [ -s "$BACKUP_DIR/gservices.db" ] || BACKUP_FAIL=1

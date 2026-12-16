@@ -128,25 +128,23 @@ final class RootBridge {
         StringBuilder out = new StringBuilder();
         String marker = "__RCMD_" + System.nanoTime() + "__";
         boolean markerFound = false;
-        boolean markerOk = false;
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", GL_PORT), 3000);
             s.setSoTimeout(timeoutMs);
             OutputStream os = s.getOutputStream();
-            // H4: Wrap in subshell so early exit 0 inside cmd doesn't skip the marker.
-            // Reader checks for "marker rc=0" as success; any other rc = failure.
-            String payload = "{ " + cmd + "; }\necho " + marker + " rc=$?\nexit\n";
+            // H4: ( cmd ) is a real subshell — exit 0 inside cmd only exits the subshell,
+            // not the outer shell. The marker is always printed after the subshell completes.
+            // If gl_sdy dies mid-command, the socket closes before marker → markerFound=false.
+            // Callers check their own error markers (NO_GMS_SYS, MOUNT_FAILED, etc.) in the output.
+            String payload = "( " + cmd + " )\necho " + marker + "\nexit\n";
             os.write(payload.getBytes(StandardCharsets.UTF_8));
             os.flush();
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    if (line.contains(marker + " rc=")) {
+                    if (line.contains(marker)) {
                         markerFound = true;
-                        if (line.contains(marker + " rc=0")) {
-                            markerOk = true;
-                        }
                         break;
                     }
                     if (line.startsWith("sh: can't find tty fd")
@@ -164,14 +162,8 @@ final class RootBridge {
             }
         }
         if (!markerFound) {
-            if (out.length() == 0) {
-                throw new java.io.IOException("Root channel EOF without output — gl_sdy may have died mid-command");
-            }
-            // Partial output without marker — command exited early before marker.
-            // Callers check their own error markers (NO_GMS_SYS, MOUNT_FAILED, etc.)
-        } else if (!markerOk) {
-            // Marker found but rc != 0 — command failed.
-            // Still return output so callers can parse error markers.
+            // No marker = gl_sdy died mid-command or connection lost.
+            throw new java.io.IOException("Root channel EOF without marker — gl_sdy may have died (partial output: " + out.length() + " chars)");
         }
         return out.toString();
     }
@@ -549,6 +541,14 @@ final class RootBridge {
     }
 
     /**
+     * M6: Best-effort lock cleanup — ignores sendRootCommand exceptions so lock
+     * is always removed even if the root channel is flaky.
+     */
+    static void cleanupLockSilently() {
+        try { sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000); } catch (Exception ignored) {}
+    }
+
+    /**
      * Executes an action directly over :34567 (without Shizuku).
      */
     static String runActionDirectRoot(String action, String apkPath, File payloadDir) throws Exception {
@@ -627,13 +627,13 @@ final class RootBridge {
                                 + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED; exit 0; fi; "
                                 + "mount | grep -q 'gms_sys' && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                 if (m.contains("NO_GMS_SYS")) {
-                    sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
-                    sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                    try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
+                    cleanupLockSilently();
                     return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
                 }
                 if (!m.contains("MOUNT_OK")) {
-                    sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
-                    sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                    try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
+                    cleanupLockSilently();
                     return "ERR: 挂载失败: " + m;
                 }
                 // Restore GMS/GSF app data (dbs + prefs) from ACCOUNT_BACKUP after mount, before rescan.
@@ -660,8 +660,8 @@ final class RootBridge {
                         10000);
                 return "RESCAN_STARTED" + (appRestoreOut.trim().isEmpty() ? "" : " | " + appRestoreOut.trim());
             } catch (Exception e) {
-                sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
-                sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
+                cleanupLockSilently();
                 return "ERR: " + e.getMessage();
             }
         }
