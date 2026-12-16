@@ -219,7 +219,8 @@ if [ "$UNBLOCK_OK" -eq 1 ]; then
 else
   set_state "FAILED"
 fi
-rmdir "$LOCK" 2>/dev/null || rm -rf "$LOCK" 2>/dev/null || true
+# M7 v5: Lock cleanup handled by trap (with token ownership check).
+# Do NOT unconditionally rm -rf here — would delete a lock taken over by another instance.
 
 if [ "$UNBLOCK_OK" -eq 1 ]; then
   rm -f /data/local/tmp/rod_needs_review.flag

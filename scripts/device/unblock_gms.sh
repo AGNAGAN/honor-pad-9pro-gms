@@ -191,8 +191,13 @@ fi
 
 if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ -s "$GSERV_DB" ]; then
   mkdir -p "$BACKUP_DIR" 2>/dev/null || true
-  # M10: Remove old backup first so -s check after write is valid.
-  rm -f "$BACKUP_DIR/gservices.db" "$BACKUP_DIR/checkin_id_token" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null || true
+  # M10: Only remove old backup if new source is valid (non-empty gservices.db).
+  # If token/pstate are missing, keep old backup rather than deleting it.
+  _has_token=0; [ -s "$TOKEN_FILE" ] && _has_token=1
+  _has_pstate=0; [ -s "$PSTATE_FILE" ] && _has_pstate=1
+  if [ "$_has_token" -eq 1 ] || [ "$_has_pstate" -eq 1 ]; then
+    rm -f "$BACKUP_DIR/gservices.db" "$BACKUP_DIR/checkin_id_token" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null || true
+  fi
   cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null
   if [ -s "$TOKEN_FILE" ]; then
     cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null

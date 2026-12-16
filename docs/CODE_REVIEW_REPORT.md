@@ -4,18 +4,18 @@
 - 审查范围：3 Java 源文件 + 7 shell 脚本 + 2 C/构建 + Manifest，共 3508 行
 - 复核方法：逐项对照当前工作树源码、AGENTS.md 不变量与实际调用链，修正原报告中的误报、严重度偏差与不可行修复建议
 - 状态标记：✅ 真需修复；⚠️ 条件成立/可选加固；❌ 误报或无需修改；⬇️ 降级
-- **修复状态（2026-12-16 commit f6cfd5f + 三轮返工）**：阶段 1+2 全部 23 项已修复（H1-H6 + M1-M14 + L7/L9/L12），含三轮返工修正：
-  - H4：`( cmd )` 真实子 shell（exit 0 仅退出子 shell，marker 必打印）；无 marker = 连接断→抛异常
-  - M7：standalone 锁写 ts+token；末尾校验 token 归属后释放
+- **修复状态（2026-12-16 commit 43d551d + 四轮返工）**：阶段 1+2 全部 23 项已修复（H1-H6 + M1-M14 + L7/L9/L12），含三轮返工修正：
+  - H4：`( cmd )` 真实子 shell + `rc=$?` 标记（reader 捕获 markerRc）；无 marker = 连接断→抛异常
+  - M7：standalone 锁写 ts+token；末尾无条件删锁已移除（trap token 校验生效）
   - M11：直接 rish 捕获 getenforce 输出；未知状态拒绝提权
   - M12：token 归属校验释放锁；陈旧阈值 10min；ts 在 mkdir 后立即写入
   - M5：`ACCOUNT_SNAPSHOT_SKIPPED_NO_ROOT_PORT` 降级标记
-  - M9：6 个关键文件全部 tmp+mv+非空验证
-  - M10：先删旧备份再写，`-s` 校验有效；`BACKUP_FAIL` 警告
+  - M9：6 个关键文件 tmp+mv+非空验证 + `cmp -s` 内容完整性校验
+  - M10：先删旧备份再写（仅新源存在时）；`BACKUP_FAIL` → exit 1 失败退出
   - M6：`cleanupLockSilently()` 确保锁清理不因 sendRootCommand 异常跳过
   - M2：超时 15s→30s（基本通过，未拆分）
-  - unblock_gms.sh：checkin_backup 写入先删旧+无 `|| true` 吞
-  APK 已重建验证
+  - unblock_gms.sh：仅新源存在时删旧备份；无 `|| true` 吞
+  APK 已重建（静态/编译验证，设备侧待实测）
 
 ## 一、复核结论摘要
 

@@ -128,23 +128,26 @@ final class RootBridge {
         StringBuilder out = new StringBuilder();
         String marker = "__RCMD_" + System.nanoTime() + "__";
         boolean markerFound = false;
+        String markerRc = "";
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", GL_PORT), 3000);
             s.setSoTimeout(timeoutMs);
             OutputStream os = s.getOutputStream();
-            // H4: ( cmd ) is a real subshell — exit 0 inside cmd only exits the subshell,
-            // not the outer shell. The marker is always printed after the subshell completes.
-            // If gl_sdy dies mid-command, the socket closes before marker → markerFound=false.
-            // Callers check their own error markers (NO_GMS_SYS, MOUNT_FAILED, etc.) in the output.
-            String payload = "( " + cmd + " )\necho " + marker + "\nexit\n";
+            // H4 v5: ( cmd ) is a real subshell — exit 0 inside cmd only exits the subshell.
+            // Marker carries rc=$? so reader can distinguish success (rc=0) from failure.
+            // If gl_sdy dies mid-command, socket closes before marker → markerFound=false → throw.
+            // Callers check their own error markers (NO_GMS_SYS, MOUNT_FAILED, etc.) in output,
+            // and can also check markerRc for command-level failure.
+            String payload = "( " + cmd + " )\necho " + marker + " rc=$?\nexit\n";
             os.write(payload.getBytes(StandardCharsets.UTF_8));
             os.flush();
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    if (line.contains(marker)) {
+                    if (line.contains(marker + " rc=")) {
                         markerFound = true;
+                        markerRc = line.substring(line.lastIndexOf(marker) + marker.length()).trim();
                         break;
                     }
                     if (line.startsWith("sh: can't find tty fd")
