@@ -162,7 +162,7 @@
 |---|---|---|---|
 | N1 | **高** | `root-on.sh:136` 成功路径仍以 `rmdir` 清理非空 guard——`3d64e09` 修复遗漏的第三处实现（同协议的 post_rescan.sh:149 与 RootBridge.java:456 均已改 `rm -rf`） | **已修**（后续提交 `62c5c30`） |
 | N2 | **高（流程）** | 合并 + 3 个真机修复 + 文档共 8 个提交仅存本地，远端 `origin/main` 停在 `bfe53a4` | **待推送**（需确认） |
-| N3 | **高（产物）** | `dist/RODGmsHelper.apk` 陈旧（22:31 构建，早于 `6e1505f` 22:39）：dex 仍含旧 `pm list packages -s` 挂载判定（4 处），与 HEAD 不符；根因为宿主机缺 `zip`，`app/build.sh:89` 打包步骤必失败 | **已重建**（598KB；dex 旧判定=0、mountinfo=6、脚本全 MATCH；build.sh 的 zip 回退仍建议补） |
+| N3 | **高（产物）** | `dist/RODGmsHelper.apk` 陈旧（22:31 构建，早于 `6e1505f` 22:39）：dex 仍含旧 `pm list packages -s` 挂载判定（4 处），与 HEAD 不符；根因为宿主机缺 `zip`，`app/build.sh:89` 打包步骤必失败 | **已重建并根治**（2026-12-18：APK 按 v1.2.7 内容重建，versionCode=14/1.2.7，dex 抽查全绿；`504f8c4`：build.sh 加 zip 缺失时 python zipfile 回退，zip 依赖消除） |
 | N4 | **中（隐私）** | 本报告第四节曾含完整 android_id（`3579…4348` 等两处），违反脱敏要求 | **已脱敏** |
 | N5 | **中** | H4 `rc!=0` 直接抛异常 → `unblock_gms.sh` 校验失败（`exit 1`）时携带 `UNBLOCK_VERIFY_FAILED` 详情的输出被丢弃：ShellWorker 的 `STATE=FAILED` 优雅分支不可达（外层 catch 只返回 ERR 不写状态）；RootBridge 直连版外层 catch 虽写状态但结构化分支同样不可达 | **已修**（后续提交 `62c5c30`：两处调用方包 catch IOException） |
 | N6 | **中** | 直连通道 unblock 无锁心跳：`touchLockDirect` 定义后从未被调用；脚本退出后 grant_perms（20s）+ 账号快照（40s）无续约，慢设备上总租龄可超 180s 陈旧窗口 → 陈旧接管 → 双 token 并发 | **已修**（后续提交 `62c5c30`：daemon 心跳线程） |
@@ -197,7 +197,7 @@
 2. N5：两处 unblock 调用方包 `catch (IOException)`，失败详情并入 unblockOut 走 contains 分支
 3. N6：RootBridge unblock 分支加 daemon 心跳线程（复用 ShellWorker 模式）
 4. N2：推送 8 个提交（需确认）
-5. N3 遗留：`app/build.sh` 加 zip 缺失时 python zipfile 回退
+5. ~~N3 遗留：`app/build.sh` 加 zip 缺失时 python zipfile 回退~~ ✅ 已修（`504f8c4`）；APK 已重建并验证（versionCode=14/1.2.7，dex 抽查全绿）
 6. LOW 批量（N7-N17）
 7. 重建 APK + 编译验证 + 同步 SRC 工作仓库
 
