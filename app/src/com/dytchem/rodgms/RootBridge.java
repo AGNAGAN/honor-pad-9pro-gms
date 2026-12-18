@@ -69,22 +69,43 @@ final class RootBridge {
 
     static String execShell(String cmd) {
         StringBuilder sb = new StringBuilder();
+        Process p = null;
         try {
-            Process p = new ProcessBuilder("/system/bin/sh", "-c", cmd)
+            p = new ProcessBuilder("/system/bin/sh", "-c", cmd)
                     .redirectErrorStream(true)
                     .start();
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    sb.append(line).append('\n');
+            final Process proc = p;
+            Thread reader = new Thread(() -> {
+                try (BufferedReader r = new BufferedReader(
+                        new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        synchronized (sb) {
+                            sb.append(line).append('\n');
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+            reader.setDaemon(true);
+            reader.start();
+            if (!p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                synchronized (sb) {
+                    sb.append("ERR: shell timeout after 60s\n");
                 }
             }
-            p.waitFor();
+            reader.join(2000);
         } catch (Exception e) {
-            sb.append("ERR: ").append(e.getMessage()).append('\n');
+            synchronized (sb) {
+                sb.append("ERR: ").append(e.getMessage()).append('\n');
+            }
+        } finally {
+            if (p != null) p.destroyForcibly();
         }
-        return sb.toString();
+        synchronized (sb) {
+            return sb.toString();
+        }
     }
 
     static boolean isPortOpen(int port) {
@@ -128,18 +149,23 @@ final class RootBridge {
     static String sendRootCommand(String cmd, int timeoutMs) throws Exception {
         StringBuilder out = new StringBuilder();
         String marker = "__RCMD_" + System.nanoTime() + "__";
+        boolean markerFound = false;
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", GL_PORT), 3000);
             s.setSoTimeout(timeoutMs);
             OutputStream os = s.getOutputStream();
-            String payload = cmd + "\necho " + marker + "\nexit\n";
+            // Subshell so an `exit` inside cmd cannot kill the marker echo;
+            // marker carries rc=$?. EOF without marker means gl_sdy died
+            // mid-command and partial output must not be treated as success.
+            String payload = "( " + cmd + " )\necho " + marker + " rc=$?\nexit\n";
             os.write(payload.getBytes(StandardCharsets.UTF_8));
             os.flush();
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    if (line.contains(marker)) {
+                    if (line.contains(marker + " rc=")) {
+                        markerFound = true;
                         break;
                     }
                     if (line.startsWith("sh: can't find tty fd")
@@ -155,6 +181,10 @@ final class RootBridge {
                     out.append(line).append('\n');
                 }
             }
+        }
+        if (!markerFound) {
+            throw new java.io.IOException("Root channel EOF without marker"
+                    + " (gl_sdy may have died; partial output " + out.length() + " chars)");
         }
         return out.toString();
     }
@@ -437,7 +467,7 @@ final class RootBridge {
                 + "echo \"---POST_LOG---\"\n"
                 + "tail -n 20 '" + POST_LOG + "' 2>/dev/null || true";
 
-        String raw = sendRootCommand(cmd, 15000);
+        String raw = sendRootCommand(cmd, 30000);
         JSONObject j = new JSONObject();
         j.put("channel", "root_direct");
         j.put("rootPortOpen", true);

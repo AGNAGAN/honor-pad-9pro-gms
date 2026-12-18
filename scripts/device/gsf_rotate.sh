@@ -44,7 +44,7 @@ remove_identity() {
   rm -f "$CHECKIN_XML" "$TOKEN_FILE" "$PSTATE_FILE"
   rm -f /data/user/0/com.google.android.gms/shared_prefs/com.google.android.gms.checkin.internal.*backoff*.xml
   rm -f /data/user/0/com.google.android.gms/shared_prefs/com.google.android.gms.checkin.internal.checkin_scheduled_checkin_storage.xml
-  rm -f "$GMS_COMPLIANCE_CACHE" "$VENDING_COMPLIANCE_CACHE" "$VENDING_GSERV_CACHE"
+  rm -rf "$GMS_COMPLIANCE_CACHE" "$VENDING_COMPLIANCE_CACHE" "$VENDING_GSERV_CACHE"
   rm -f "$GSF_LEGACY_XML" "$GSF_LEGACY_TOKEN"
   rm -f "$PLATFORM_TOKEN"
 }
@@ -182,10 +182,10 @@ done
 # Drop Play Store's stale GSF ID cache and compliance cache; stop twice to close
 # the race where a dying Play process flushes its cache after our first delete.
 stop_apps
-rm -f "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
+rm -rf "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
 sleep 1
 stop_apps
-rm -f "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
+rm -rf "$VENDING_GSERV_CACHE" "$VENDING_COMPLIANCE_CACHE" 2>/dev/null || true
 
 if [ ! -s "$GSERV_DB" ] || [ ! -s "$TOKEN_FILE" ]; then
   restore_prev "missing-identity-files"

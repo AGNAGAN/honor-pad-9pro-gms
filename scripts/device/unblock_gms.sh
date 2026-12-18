@@ -205,7 +205,7 @@ if [ "${FORCE_ROTATE:-0}" = "1" ]; then
   ROTATE_NEEDED=1
   ROTATE_REASON="forced"
 fi
-if [ "$ROTATE_NEEDED" -eq 1 ]; then
+do_rotate() {
   echo "=== GSF GRACE REFRESH (reason=$ROTATE_REASON) ==="
   ROTATE_OK=0
   if GSF_OLD_ID="$ANDROID_ID" /system/bin/sh /data/local/tmp/gsf_rotate.sh; then
@@ -234,6 +234,11 @@ if [ "$ROTATE_NEEDED" -eq 1 ]; then
     echo "GSF_GRACE_VERIFY_FAILED status=$UNCERTIFIED_STATUS expiry_ms=${UNCERTIFIED_EXPIRY_MS:-0}"
     ROTATE_FAILED=1
   fi
+}
+
+echo "GRACE_DECISION status=$UNCERTIFIED_STATUS expiry_ms=${UNCERTIFIED_EXPIRY_MS:-0} now_ms=$NOW_MS rotate_needed=$ROTATE_NEEDED reason=${ROTATE_REASON:-none}"
+if [ "$ROTATE_NEEDED" -eq 1 ]; then
+  do_rotate
 fi
 
 if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ -s "$GSERV_DB" ]; then
@@ -265,6 +270,19 @@ fi
 read_gsf_state
 UNCERTIFIED_STATUS=${UNCERTIFIED_STATUS:-unknown}
 UNCERTIFIED_EXPIRY_MS=${UNCERTIFIED_EXPIRY_MS:-0}
+
+# Fallback: decision-time and final GSF state reads can disagree (GSF may
+# rewrite gservices.db in between). If the final verdict would fail on grace
+# alone and no rotation was attempted yet, rotate once instead of failing.
+if [ "$ROTATE_NEEDED" -eq 0 ] && ! grace_valid; then
+  echo "GRACE_FALLBACK_ROTATE status=$UNCERTIFIED_STATUS expiry_ms=$UNCERTIFIED_EXPIRY_MS"
+  ROTATE_NEEDED=1
+  ROTATE_REASON="fallback-final-verify"
+  do_rotate
+  read_gsf_state
+  UNCERTIFIED_STATUS=${UNCERTIFIED_STATUS:-unknown}
+  UNCERTIFIED_EXPIRY_MS=${UNCERTIFIED_EXPIRY_MS:-0}
+fi
 
 if {
   printf "GMS_RESTRICTED=%s\n" "$GMS_RES"
