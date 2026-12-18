@@ -79,8 +79,7 @@ public class ShellWorker extends IShellWorker.Stub {
         if (!new File("/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").isFile()) {
             return false;
         }
-        String r = RootBridge.execShell(
-                "pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && echo MOUNTED").trim();
+        String r = RootBridge.execShell("grep -q 'gms_sys' /proc/self/mountinfo && echo MOUNTED").trim();
         return r.contains("MOUNTED");
     }
 
@@ -136,8 +135,7 @@ public class ShellWorker extends IShellWorker.Stub {
         try {
             deployAssetsFromApk(apkPath);
             String batchCmd =
-                    "mounted=0; [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && "
-                            + "pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && mounted=1\n"
+                    "mounted=0; [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && grep -q 'gms_sys' /proc/self/mountinfo && mounted=1\n"
                             + "gms_ver=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                             + "vend_ver=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                             + "vend_vc=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionCode=/{print $2; exit}' | awk '{print $1}' | tr -cd '0-9')\n"
@@ -315,12 +313,14 @@ public class ShellWorker extends IShellWorker.Stub {
                     startGhostLockIfNeeded();
                     writeState("MOUNTING");
                     String m = RootBridge.sendRootCommand(
-                            "mount --bind '" + RootBridge.GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null || true; "
-                                    + "mount --bind '" + RootBridge.GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null || true; "
-                                    + "if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
-                                    + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ]; "
-                                    + "then echo MOUNT_OK; else echo MOUNT_FAIL; fi", 15000);
+                            "mount --bind '" + RootBridge.GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null; rc1=$?; "
+                                    + "mount --bind '" + RootBridge.GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null; rc2=$?; "
+                                    + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=$rc1 rc2=$rc2; exit 0; fi; "
+                                    + "[ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
+                                    + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ] "
+                                    + "&& grep -q 'gms_sys' /proc/self/mountinfo && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                     if (!m.contains("MOUNT_OK")) {
+                        writeState("FAILED");
                         releaseLock();
                         return "ERR: 挂载失败: " + m;
                     }

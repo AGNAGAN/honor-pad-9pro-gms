@@ -162,8 +162,8 @@ if [ $UNBLOCK_ONLY -eq 1 ] && rtest "test -f /system/priv-app/PrebuiltGmsCore/Pr
 fi
 
 MSG "挂载 GMS systemless 目录..."
-mount_out=$(rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null || true; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null || true; if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && [ -f /system/etc/permissions/privapp-permissions-google.xml ]; then echo MOUNT_VERIFIED; else echo MOUNT_FAILED; fi")
-if ! printf "%s\n" "$mount_out" | grep -q "MOUNT_VERIFIED"; then
+mount_out=$(rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null; rc1=\$?; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null; rc2=\$?; if [ \$rc1 -ne 0 ] || [ \$rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=\$rc1 rc2=\$rc2; exit 0; fi; if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && [ -f /system/etc/permissions/privapp-permissions-google.xml ] && grep -q 'gms_sys' /proc/self/mountinfo; then echo MOUNT_OK; else echo MOUNT_FAILED; fi")
+if ! printf "%s\n" "$mount_out" | grep -q "MOUNT_OK"; then
   ERR "系统挂载校验失败，已中止重扫"
   exit 1
 fi
