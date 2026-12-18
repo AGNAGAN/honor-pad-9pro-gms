@@ -86,7 +86,17 @@ mapfile -t COMPILED_CLASSES < <(find "$WORK_DIR/obj" -name "*.class" -print | LC
 
 echo "[*] Packaging & signing APK..."
 cp -f "$WORK_DIR/apk/unaligned.apk" "$WORK_DIR/apk/with_dex.apk"
-(cd "$WORK_DIR/dex" && zip -q -u "$WORK_DIR/apk/with_dex.apk" classes*.dex)
+if command -v zip >/dev/null 2>&1; then
+  (cd "$WORK_DIR/dex" && zip -q -u "$WORK_DIR/apk/with_dex.apk" classes*.dex)
+else
+  python3 - "$WORK_DIR/apk/with_dex.apk" "$WORK_DIR/dex" <<'PYEOF'
+import glob, os, sys, zipfile
+apk, dexdir = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk, "a") as z:
+    for f in sorted(glob.glob(os.path.join(dexdir, "classes*.dex"))):
+        z.write(f, os.path.basename(f))
+PYEOF
+fi
 "$BUILD_TOOLS/zipalign" -f -p 4 "$WORK_DIR/apk/with_dex.apk" "$WORK_DIR/apk/aligned.apk"
 
 KEYSTORE="$DEPS_DIR/debug.keystore"
