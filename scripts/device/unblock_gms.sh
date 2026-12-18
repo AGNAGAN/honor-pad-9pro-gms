@@ -123,6 +123,7 @@ NET_STATE="/data/local/tmp/gms_net.state"
 HIST="/data/local/tmp/rodgms_history.log"
 ROTATE_MARGIN_MS=21600000
 ROTATE_FAILED=0
+BACKUP_UPDATE_FAILED=0
 
 ANDROID_ID=$(printf "%s\n" "$PACKETS_OUT" | sed -n 's/^android_id=//p' | head -n 1)
 ANDROID_ID=${ANDROID_ID:-0}
@@ -241,15 +242,91 @@ if [ "$ROTATE_NEEDED" -eq 1 ]; then
   do_rotate
 fi
 
-if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ -s "$GSERV_DB" ]; then
-  mkdir -p "$BACKUP_DIR" 2>/dev/null || true
-  chmod 711 "$BACKUP_DIR" 2>/dev/null || true
-  cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && chmod 600 "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null || true
+# Stage one backup file with strict temp -> chmod 600 -> cmp verification.
+# The old backup at $_dst is untouched until every active source staged cleanly.
+backup_stage_file() {
+  _src="$1"; _dst="$2"; _tmp="${_dst}.tmp.$$"
+  rm -f "$_tmp" 2>/dev/null || true
+  if cp -f "$_src" "$_tmp" 2>/dev/null \
+     && chmod 600 "$_tmp" 2>/dev/null \
+     && cmp -s "$_src" "$_tmp" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$_tmp" 2>/dev/null || true
+  return 1
+}
+
+# M10: Transactional checkin backup update. Only non-empty sources are staged,
+# every copy/chmod/cmp/mv return code is checked, and any failure restores all
+# previous backups (old files preserved, no partial publish).
+backup_update() {
+  _stage_fail=0
+  mkdir -p "$BACKUP_DIR" 2>/dev/null || return 1
+  chmod 711 "$BACKUP_DIR" 2>/dev/null || return 1
+  backup_stage_file "$GSERV_DB" "$BACKUP_DIR/gservices.db" || _stage_fail=1
   if [ -s "$TOKEN_FILE" ]; then
-    cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && chmod 600 "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null || true
+    backup_stage_file "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token" || _stage_fail=1
   fi
   if [ -s "$PSTATE_FILE" ]; then
-    cp -f "$PSTATE_FILE" "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null && chmod 600 "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/persistent_state_data_store.pb.tmp" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null || true
+    backup_stage_file "$PSTATE_FILE" "$BACKUP_DIR/persistent_state_data_store.pb" || _stage_fail=1
+  fi
+  _staged=""
+  for _n in gservices.db checkin_id_token persistent_state_data_store.pb; do
+    [ -f "$BACKUP_DIR/$_n.tmp.$$" ] && _staged="$_staged $_n"
+  done
+  if [ "$_stage_fail" -ne 0 ] || [ -z "$_staged" ]; then
+    for _n in gservices.db checkin_id_token persistent_state_data_store.pb; do
+      rm -f "$BACKUP_DIR/$_n.tmp.$$" 2>/dev/null || true
+    done
+    return 1
+  fi
+  for _n in $_staged; do
+    if [ -f "$BACKUP_DIR/$_n" ]; then
+      if ! mv -f "$BACKUP_DIR/$_n" "$BACKUP_DIR/$_n.old.$$" 2>/dev/null; then
+        for _r in $_staged; do
+          if [ -f "$BACKUP_DIR/$_r.old.$$" ]; then
+            mv -f "$BACKUP_DIR/$_r.old.$$" "$BACKUP_DIR/$_r" 2>/dev/null || true
+          fi
+          rm -f "$BACKUP_DIR/$_r.tmp.$$" 2>/dev/null || true
+        done
+        return 1
+      fi
+    fi
+  done
+  _committed=""
+  for _n in $_staged; do
+    if mv -f "$BACKUP_DIR/$_n.tmp.$$" "$BACKUP_DIR/$_n" 2>/dev/null; then
+      _committed="$_committed $_n"
+    else
+      for _r in $_staged; do
+        case " $_committed " in
+          *" $_r "*) rm -f "$BACKUP_DIR/$_r" 2>/dev/null || true ;;
+        esac
+        if [ -f "$BACKUP_DIR/$_r.old.$$" ]; then
+          mv -f "$BACKUP_DIR/$_r.old.$$" "$BACKUP_DIR/$_r" 2>/dev/null || true
+        fi
+        rm -f "$BACKUP_DIR/$_r.tmp.$$" 2>/dev/null || true
+      done
+      return 1
+    fi
+  done
+  for _n in $_staged; do
+    rm -f "$BACKUP_DIR/$_n.old.$$" 2>/dev/null || true
+  done
+  return 0
+}
+
+if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ]; then
+  if [ -s "$GSERV_DB" ]; then
+    if backup_update; then
+      echo "CHECKIN_BACKUP_UPDATED"
+    else
+      BACKUP_UPDATE_FAILED=1
+      echo "CHECKIN_BACKUP_UPDATE_FAILED"
+    fi
+  else
+    BACKUP_UPDATE_FAILED=1
+    echo "CHECKIN_BACKUP_UPDATE_FAILED reason=missing-gservices.db"
   fi
 fi
 
@@ -264,7 +341,16 @@ printf "%s\n" "$INSP_AFTER" | grep -q "uid=$GMS_UID restricted=true" && RECHECK_
 printf "%s\n" "$INSP_AFTER" | grep -q "uid=$PLAY_UID restricted=true" && RECHECK_BAD=1
 if [ "$RECHECK_BAD" -eq 1 ]; then
   echo "=== RE-UNBLOCK AFTER CHECKIN ==="
-  run_unblock_pass
+  for _try in 1 2 3; do
+    run_unblock_pass
+    INSP_AFTER=$(/system/bin/app_process /system/bin HonorNetworkControl inspect-uids $UIDS 2>/dev/null || true)
+    RECHECK_BAD=0
+    printf "%s\n" "$INSP_AFTER" | grep -q "uid=$GMS_UID restricted=true" && RECHECK_BAD=1
+    printf "%s\n" "$INSP_AFTER" | grep -q "uid=$PLAY_UID restricted=true" && RECHECK_BAD=1
+    [ "$RECHECK_BAD" -eq 0 ] && break
+    echo "RETRY_REUNBLOCK attempt=$_try"
+    sleep 1
+  done
 fi
 
 read_gsf_state
@@ -299,21 +385,21 @@ else
 fi
 
 {
-  printf "[%s] UNBLOCK policy_rc=%s gms_res=%s play_res=%s android_id=%s uncert=%s expiry_ms=%s rotate_failed=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$POLICY_RC" "$GMS_RES" "$PLAY_RES" "$ANDROID_ID" "$UNCERTIFIED_STATUS" "$UNCERTIFIED_EXPIRY_MS" "$ROTATE_FAILED"
+  printf "[%s] UNBLOCK policy_rc=%s gms_res=%s play_res=%s android_id=%s uncert=%s expiry_ms=%s rotate_failed=%s backup_failed=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$POLICY_RC" "$GMS_RES" "$PLAY_RES" "$ANDROID_ID" "$UNCERTIFIED_STATUS" "$UNCERTIFIED_EXPIRY_MS" "$ROTATE_FAILED" "$BACKUP_UPDATE_FAILED"
 } >> "$HIST" 2>/dev/null || true
 if [ -f "$HIST" ] && [ "$(wc -l < "$HIST" 2>/dev/null || echo 0)" -gt 350 ]; then
   tail -n 250 "$HIST" > "$HIST.tmp" 2>/dev/null && mv -f "$HIST.tmp" "$HIST" 2>/dev/null || true
 fi
 chmod 644 "$HIST" 2>/dev/null || true
 
-if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ] && [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ "$ROTATE_FAILED" -eq 0 ] && grace_valid; then
+if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ] && [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ "$ROTATE_FAILED" -eq 0 ] && [ "$BACKUP_UPDATE_FAILED" -eq 0 ] && grace_valid; then
   if [ -f /data/local/tmp/rod_needs_review.flag ]; then
     rm -f /data/local/tmp/rod_needs_review.flag
     /data/local/tmp/suid 2000 2000 /system/bin/cmd notification post -S bigtext -t "Google 服务已恢复" "rod_gms_done" "GMS 挂载、Play 商店及网络放行已完成，可直接打开使用。" >/dev/null 2>&1 || true
   fi
-  echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS expiry_ms=$UNCERTIFIED_EXPIRY_MS"
+  echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS expiry_ms=$UNCERTIFIED_EXPIRY_MS grace_valid=1"
   exit 0
 fi
 
-echo "UNBLOCK_VERIFY_FAILED policy_rc=$POLICY_RC gms_restricted=$GMS_RES play_restricted=$PLAY_RES android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS expiry_ms=$UNCERTIFIED_EXPIRY_MS rotate_failed=$ROTATE_FAILED"
+echo "UNBLOCK_VERIFY_FAILED policy_rc=$POLICY_RC gms_restricted=$GMS_RES play_restricted=$PLAY_RES android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS expiry_ms=$UNCERTIFIED_EXPIRY_MS rotate_failed=$ROTATE_FAILED backup_failed=$BACKUP_UPDATE_FAILED grace_valid=0"
 exit 1
