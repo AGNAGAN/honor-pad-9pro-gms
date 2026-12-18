@@ -160,3 +160,17 @@ cherry-pick 上游 `a8f502b`（v1.2.5: GSF checkin rotation）后，以下文件
 - 冲突解决原则：fork 的健壮实现优先（多 pid BCP 循环、accountReady 门控），上游新功能完整接受（gsf_rotate.sh、rotate_grace action、graceValid UI）
 - 合并后验证：gsf_rotate.sh 176 行、rotate_grace 全链路、uncertifiedExpiryMs、accountReady 门控、ROD-W19 机型门、DEX2OATBOOTCLASSPATH 全部就位
 - 详见 `docs/UPSTREAM_BACKPORT_REPORT.md` §4 冲突分析（已解决）
+
+## 九、v1.2.7 合并与后续修复记录（2026-12-18）
+
+- 上游提交：`4001e12`（v1.2.7: auto grace rotation fix and stability backports）
+- 合并提交：`8c0dcb5`（merge，冲突仅 RootBridge.java 7 处 + ShellWorker.java 1 处）
+- 冲突解决原则：fork 的统一锁协议（guard/token/心跳）与严格 `rc!=0` 语义保留；UID 解析取上游顺序（packages.list 优先）+ fork 默认值 10306（上游 10309 为误值）；execShell 超时对齐上游 60s；机型门保持严格 `ROD-W19`
+- 上游 v1.2.7 新功能完整接受：`rotate_grace`（FORCE_ROTATE=1）UI、`GRACE_DECISION` 日志、`GRACE_FALLBACK_ROTATE` 兜底轮换、版本号 1.2.7/14
+- 后续修复提交：
+  - `62c5c30`：N1（root-on.sh guard `rm -rf`）、N5（unblock 调用方 catch IOException）、N6（直连通道锁心跳）、UI 分隔符 `·`
+  - `248f962`：修正 `62c5c30` 引入的 catch 顺序编译错误（`SocketTimeoutException` 必须先于 `IOException` 捕获）
+  - `504f8c4`：`app/build.sh` 加 zip 缺失时 python zipfile 回退
+  - `35bb5f5`：文档三处过时引用修正（本文件机型门描述、CODE_REVIEW_REPORT HEAD、UPSTREAM_BACKPORT_REPORT 标历史）
+- APK 重建（2026-12-18 15:48，589K）：versionCode=14/versionName=1.2.7，dex 抽查 mountinfo 判定×13、`rodgms-lock-heartbeat`×1、`ROD-W19`×3、旧 `pm list packages` 判定×0，内置 4 脚本与工作树 cmp 一致
+- 上游回传：通用修复已按 5 个 PR 回传（PR #1–#5，详见 `docs/UPSTREAM_DIFF_ANALYSIS_REPORT.md` §七）；W19 专属内容（含本文件 §一/§二/§三 的账号持久化与就绪门控）有意保留在 fork

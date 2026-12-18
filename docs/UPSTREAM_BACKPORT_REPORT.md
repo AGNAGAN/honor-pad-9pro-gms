@@ -4,6 +4,7 @@
 > **历史文档（已过时）**：本报告基于分叉点 v1.2.4（`bb7bd9a`）编写，仅作过程记录。
 > 上游 v1.2.7（`4001e12`）已吸收本 fork 的部分通用修复（H3/H4 子集/M1/M2/H6），
 > 当前回传候选清单以 [`UPSTREAM_DIFF_ANALYSIS_REPORT.md`](UPSTREAM_DIFF_ANALYSIS_REPORT.md)（基于 v1.2.7）为准。
+> 回传已于 2026-12-18 执行完毕：PR [#1](https://github.com/Dytchem/honor-pad-v8pro-gms/pull/1)–[#5](https://github.com/Dytchem/honor-pad-v8pro-gms/pull/5)（mountinfo / 事务化备份 / 统一锁协议 / SELinux 重试 / UI 状态区分），W19 专属改动有意保留在 fork。
 
 > 对比 fork `AGNAGAN/honor-pad-9pro-gms` 相对上游 `Dytchem/honor-pad-v8pro-gms`（分叉点 `bb7bd9a` v1.2.4）的全部改动，筛选**对上游有利、可回传**的通用改进。
 
