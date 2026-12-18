@@ -174,3 +174,4 @@ cherry-pick 上游 `a8f502b`（v1.2.5: GSF checkin rotation）后，以下文件
   - `35bb5f5`：文档三处过时引用修正（本文件机型门描述、CODE_REVIEW_REPORT HEAD、UPSTREAM_BACKPORT_REPORT 标历史）
 - APK 重建（2026-12-18 15:48，589K）：versionCode=14/versionName=1.2.7，dex 抽查 mountinfo 判定×13、`rodgms-lock-heartbeat`×1、`ROD-W19`×3、旧 `pm list packages` 判定×0，内置 4 脚本与工作树 cmp 一致
 - 上游回传：通用修复已按 5 个 PR 回传（PR #1–#5，详见 `docs/UPSTREAM_DIFF_ANALYSIS_REPORT.md` §七）；W19 专属内容（含本文件 §一/§二/§三 的账号持久化与就绪门控）有意保留在 fork
+- 追加修复 `097dc04`：真机测试发现应用数据还原发生在重扫前（packages.list 无 GMS/GSF 行 → 三次 `APP_DATA_SKIP_NO_UID`，登录态不还原）；还原块移至 `post_rescan.sh` 重扫后（`APP_DATA_RESTORED gu=10167 gs=10167` 真机验证通过，备份 205 文件）；RootBridge/ShellWorker 预扫描还原块删除；APK 重建（598904B，dex `appDataRestore`=0）；`066ceca` 入库真机测试清单；同日真机验证结果见 `docs/REAL_DEVICE_TEST_CHECKLIST.md` 末尾测试矩阵（PASS，登录态自动恢复闭环成立）
