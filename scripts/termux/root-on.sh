@@ -116,10 +116,27 @@ fi
 if rhas; then
   MSG "临时 root 会话已在运行，跳过提权"
 else
-  SELINUX_STATE=$(rsh "getenforce" | tr -d '\r\n ')
-  if [ "$SELINUX_STATE" = "Permissive" ]; then
-    ERR "SELinux 已是 Permissive 但 :34567 未就绪；为防重复提权触发内核重启，请先重启平板再试"
-    exit 2
+  # Invariant 2: if SELinux is already Permissive but :34567 is closed,
+  # refuse re-exploitation (would trigger kernel panic on second GhostLock run).
+  # Capture getenforce output via rish with retries (exit code alone is unreliable);
+  # reject unknown states instead of assuming Enforcing.
+  selinux_state="unknown"
+  for _try in 1 2 3; do
+    _raw=$(rsh "getenforce")
+    _raw=$(printf "%s" "$_raw" | tr -d ' \r\n')
+    if [ -n "$_raw" ]; then
+      selinux_state="$_raw"
+      break
+    fi
+    sleep 0.5
+  done
+  if [ "$selinux_state" = "Permissive" ]; then
+    ERR "SELinux 已是 Permissive 但 :34567 未开——疑似上次提权残留，为防重复提权触发内核重启，请重启平板后再运行"
+    exit 3
+  fi
+  if [ "$selinux_state" != "Enforcing" ]; then
+    ERR "无法确定 SELinux 状态（got: '$selinux_state'）——拒绝提权以防不变量 2 违反，请重启后再试"
+    exit 3
   fi
   MSG "启动 GhostLock 临时 root (约 20~60 秒)..."
   nohup "$RISH" </dev/null -c "cd /data/local/tmp; export KSU_RUNDIR=/data/local/tmp/glrun_sdy; export SLIDE_MCAST_SHIFT=15; export SLIDE_MCAST_OPT=44; exec $EXP </dev/null >/data/local/tmp/gl.log 2>&1" </dev/null >/dev/null 2>&1 &
