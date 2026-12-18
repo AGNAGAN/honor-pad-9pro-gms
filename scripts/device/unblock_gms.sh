@@ -60,7 +60,7 @@ GSF_UID=$(awk '/^com\.google\.android\.gsf / {print $2; exit}' /data/system/pack
 PLAY_UID=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null)
 GMS_UID=${GMS_UID:-10223}
 GSF_UID=${GSF_UID:-$GMS_UID}
-PLAY_UID=${PLAY_UID:-10306}
+PLAY_UID=${PLAY_UID:-10309}
 
 UIDS="$GMS_UID $PLAY_UID"
 if [ "$GSF_UID" != "$GMS_UID" ] && [ "$GSF_UID" != "$PLAY_UID" ]; then
