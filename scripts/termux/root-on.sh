@@ -27,7 +27,151 @@ rsend_long(){ printf "%s\nexit\n" "$1" | nc -w 180 127.0.0.1 $PORT 2>/dev/null; 
 rhas(){ nc -z -w 2 127.0.0.1 $PORT 2>/dev/null; }
 rsh(){ "$RISH" </dev/null -c "$1" 2>/dev/null | tr -d '\r'; }
 FW_CMD="iptables -C INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null || iptables -I INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null || true; ip6tables -C INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null || ip6tables -I INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null || true; if iptables -C INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null && ip6tables -C INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null; then echo HARDENED_OK; else echo HARDENED_FAIL; fi"
-LOCK_ACQUIRE_CMD='if mkdir /data/local/tmp/gms_restore.lock 2>/dev/null; then date +%s > /data/local/tmp/gms_restore.lock/ts; echo LOCKED; else ts=$(cat /data/local/tmp/gms_restore.lock/ts 2>/dev/null || echo 0); now=$(date +%s); if [ $((now - ts)) -gt 180 ]; then rm -rf /data/local/tmp/gms_restore.lock && mkdir /data/local/tmp/gms_restore.lock && date +%s > /data/local/tmp/gms_restore.lock/ts && echo LOCKED; else echo BUSY; fi; fi'
+
+# Unified device-side restore lock (same protocol as post_rescan / RootBridge / ShellWorker):
+# /data/local/tmp/gms_restore.lock.guard serializes acquire/check/stale takeover, lock dir
+# carries token+ts, stale (>180s or missing/non-numeric ts) is reclaimable, and release
+# only removes the lock when the token still matches.
+LOCK=/data/local/tmp/gms_restore.lock
+LOCK_GUARD="${LOCK}.guard"
+LOCK_TOKEN="root_on_$$_$(date +%s)_${RANDOM:-0}"
+LOCK_OWNED=0
+LOCK_HANDOFF=0
+LOCK_KEEP=0
+
+release_lock_device() {
+  rsend "if [ -d '$LOCK' ] && [ \"\$(cat '$LOCK/token' 2>/dev/null)\" = '$LOCK_TOKEN' ]; then rm -rf '$LOCK' 2>/dev/null || true; echo LOCK_RELEASED; else echo LOCK_NOT_OWNED; fi" 2>/dev/null || true
+}
+
+cleanup_lock() {
+  if [ "${LOCK_OWNED:-0}" -eq 1 ] && [ "${LOCK_HANDOFF:-0}" -eq 0 ] && [ "${LOCK_KEEP:-0}" -eq 0 ]; then
+    release_lock_device >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_lock EXIT
+
+acquire_lock_device() {
+  local cmd out
+  cmd=$(cat <<'EOS'
+TOKEN="__TOKEN__"
+LOCK=/data/local/tmp/gms_restore.lock
+GUARD="$LOCK.guard"
+RESULT=BUSY
+i=0
+while [ "$i" -lt 5 ]; do
+  i=$((i + 1))
+  if mkdir "$GUARD" 2>/dev/null; then
+    chown 2000:2000 "$GUARD" 2>/dev/null || true
+    chmod 700 "$GUARD" 2>/dev/null || true
+    guard_ok=0
+    if printf '%s\n' "$TOKEN" > "$GUARD/token" 2>/dev/null; then
+      gnow_w=$(date +%s 2>/dev/null || echo 0)
+      if printf '%s\n' "$gnow_w" > "$GUARD/ts.tmp.$$" 2>/dev/null \
+         && mv -f "$GUARD/ts.tmp.$$" "$GUARD/ts" 2>/dev/null; then
+        chmod 644 "$GUARD/token" "$GUARD/ts" 2>/dev/null || true
+        [ "$(cat "$GUARD/token" 2>/dev/null || echo '')" = "$TOKEN" ] && guard_ok=1
+      else
+        rm -f "$GUARD/ts.tmp.$$" 2>/dev/null || true
+      fi
+    fi
+    if [ "$guard_ok" -ne 1 ]; then
+      rmdir "$GUARD" 2>/dev/null || rm -rf "$GUARD" 2>/dev/null || true
+      sleep 1
+      continue
+    fi
+    if [ -d "$LOCK" ]; then
+      cur=$(cat "$LOCK/token" 2>/dev/null || echo "")
+      ts=$(cat "$LOCK/ts" 2>/dev/null || echo 0)
+      case "$ts" in ""|*[!0-9]*) ts=0 ;; esac
+      now=$(date +%s 2>/dev/null || echo 0)
+      if [ "$cur" = "$TOKEN" ]; then
+        now=$(date +%s 2>/dev/null || echo 0)
+        if printf '%s\n' "$now" > "$LOCK/ts.tmp.$$" 2>/dev/null; then
+          chmod 644 "$LOCK/ts.tmp.$$" 2>/dev/null || true
+          mv -f "$LOCK/ts.tmp.$$" "$LOCK/ts" 2>/dev/null \
+            || rm -f "$LOCK/ts.tmp.$$" 2>/dev/null || true
+        fi
+        RESULT=LOCKED_SAME
+      elif [ $((now - ts)) -lt 180 ]; then
+        RESULT=BUSY
+      else
+        rm -rf "$LOCK" 2>/dev/null || true
+        if mkdir "$LOCK" 2>/dev/null; then
+          chown 2000:2000 "$LOCK" 2>/dev/null || true
+          chmod 700 "$LOCK" 2>/dev/null || true
+          now=$(date +%s 2>/dev/null || echo 0)
+          if printf '%s\n' "$TOKEN" > "$LOCK/token" 2>/dev/null \
+             && printf '%s\n' "$now" > "$LOCK/ts.tmp.$$" 2>/dev/null \
+             && mv -f "$LOCK/ts.tmp.$$" "$LOCK/ts" 2>/dev/null; then
+            chmod 644 "$LOCK/token" "$LOCK/ts" 2>/dev/null || true
+            RESULT=LOCKED_STALE
+          else
+            rm -f "$LOCK/ts.tmp.$$" 2>/dev/null || true
+            rm -rf "$LOCK" 2>/dev/null || true
+            RESULT=BUSY
+          fi
+        else
+          RESULT=BUSY
+        fi
+      fi
+    else
+      if mkdir "$LOCK" 2>/dev/null; then
+        chown 2000:2000 "$LOCK" 2>/dev/null || true
+        chmod 700 "$LOCK" 2>/dev/null || true
+        now=$(date +%s 2>/dev/null || echo 0)
+        if printf '%s\n' "$TOKEN" > "$LOCK/token" 2>/dev/null \
+           && printf '%s\n' "$now" > "$LOCK/ts.tmp.$$" 2>/dev/null \
+           && mv -f "$LOCK/ts.tmp.$$" "$LOCK/ts" 2>/dev/null; then
+          chmod 644 "$LOCK/token" "$LOCK/ts" 2>/dev/null || true
+          RESULT=LOCKED
+        else
+          rm -f "$LOCK/ts.tmp.$$" 2>/dev/null || true
+          rm -rf "$LOCK" 2>/dev/null || true
+          RESULT=BUSY
+        fi
+      else
+        RESULT=BUSY
+      fi
+    fi
+    rm -rf "$GUARD" 2>/dev/null || true
+    break
+  else
+    gts_raw=$(cat "$GUARD/ts" 2>/dev/null || true)
+    case "$gts_raw" in ""|*[!0-9]*) gts=0 ;; *) gts=$gts_raw ;; esac
+    gmtime=$(stat -c %Y "$GUARD" 2>/dev/null || echo 0)
+    case "$gmtime" in ""|*[!0-9]*) gmtime=0 ;; esac
+    [ "$gts" -gt 0 ] || gts=$gmtime
+    gtok=$(cat "$GUARD/token" 2>/dev/null || true)
+    gnow=$(date +%s 2>/dev/null || echo 0)
+    if [ "$gts" -gt 0 ] && [ $((gnow - gts)) -ge 30 ]; then
+      tomb="$GUARD.reap.$$"
+      if mv "$GUARD" "$tomb" 2>/dev/null; then
+        moved_tok=$(cat "$tomb/token" 2>/dev/null || true)
+        moved_ts_raw=$(cat "$tomb/ts" 2>/dev/null || true)
+        moved_mtime=$(stat -c %Y "$tomb" 2>/dev/null || echo 0)
+        case "$moved_mtime" in ""|*[!0-9]*) moved_mtime=0 ;; esac
+        if [ "$moved_tok" = "$gtok" ] && [ "$moved_ts_raw" = "$gts_raw" ] \
+           && [ "$moved_mtime" = "$gmtime" ]; then
+          rm -rf "$tomb" 2>/dev/null || true
+        else
+          if [ ! -e "$GUARD" ]; then
+            mv "$tomb" "$GUARD" 2>/dev/null || rm -rf "$tomb" 2>/dev/null || true
+          else
+            rm -rf "$tomb" 2>/dev/null || true
+          fi
+        fi
+      fi
+    fi
+    sleep 1
+  fi
+done
+echo "LOCK_RESULT=$RESULT"
+EOS
+)
+  cmd=${cmd//__TOKEN__/$LOCK_TOKEN}
+  out=$(rsend "$cmd")
+  printf "%s\n" "$out" | grep -q "LOCK_RESULT=LOCKED"
+}
 
 rtest(){
   local out try
@@ -155,17 +299,20 @@ harden_port || WARN "端口 34567 防火墙校验失败（post_rescan 会再次�
 
 if [ $UNBLOCK_ONLY -eq 1 ] && rtest "test -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk && pm list packages -s | grep -q '^package:com\\.google\\.android\\.gms\$'"; then
   MSG "执行 HAware 网络放行与权限补全..."
-  lock_out=$(rsend "$LOCK_ACQUIRE_CMD")
-  if ! printf "%s\n" "$lock_out" | grep -q "LOCKED"; then
+  if ! acquire_lock_device; then
     ERR "已有恢复任务正在运行（/data/local/tmp/gms_restore.lock），请稍候"
     exit 1
   fi
-  unblock_out=$(rsend_long "sh /data/local/tmp/unblock_gms.sh; echo UNBLOCK_EXIT=\$?")
+  LOCK_OWNED=1
+  unblock_out=$(rsend_long "LOCK_TOKEN='$LOCK_TOKEN' sh /data/local/tmp/unblock_gms.sh; echo UNBLOCK_EXIT=\$?")
   printf "%s\n" "$unblock_out" | grep -E "UNBLOCK_|GSF_|CHECKIN_|HAware|uid=" || true
   if printf "%s\n" "$unblock_out" | grep -q "UNBLOCK_EXIT="; then
-    rsend "rm -rf /data/local/tmp/gms_restore.lock" >/dev/null
+    release_lock_device >/dev/null
+    LOCK_OWNED=0
   else
     WARN "放行命令未返回结束标记，锁保留到 180 秒租约过期"
+    LOCK_KEEP=1
+    LOCK_OWNED=0
   fi
   if ! printf "%s\n" "$unblock_out" | grep -q "UNBLOCK_VERIFIED_OK" || ! printf "%s\n" "$unblock_out" | grep -q "UNBLOCK_EXIT=0"; then
     ERR "HAware 放行或 Checkin 未通过，请查看上方输出"
@@ -179,15 +326,29 @@ if [ $UNBLOCK_ONLY -eq 1 ] && rtest "test -f /system/priv-app/PrebuiltGmsCore/Pr
 fi
 
 MSG "挂载 GMS systemless 目录..."
-mount_out=$(rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null; rc1=\$?; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null; rc2=\$?; if [ \$rc1 -ne 0 ] || [ \$rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=\$rc1 rc2=\$rc2; exit 0; fi; if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && [ -f /system/etc/permissions/privapp-permissions-google.xml ] && grep -q 'gms_sys' /proc/self/mountinfo; then echo MOUNT_OK; else echo MOUNT_FAILED; fi")
-if ! printf "%s\n" "$mount_out" | grep -q "MOUNT_OK"; then
-  ERR "系统挂载校验失败，已中止重扫"
+if ! acquire_lock_device; then
+  ERR "已有恢复任务正在运行（/data/local/tmp/gms_restore.lock），请稍候"
   exit 1
 fi
-MSG "挂载完成"
+LOCK_OWNED=1
+mount_out=$(rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null; rc1=\$?; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null; rc2=\$?; if [ \$rc1 -ne 0 ] || [ \$rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=\$rc1 rc2=\$rc2; exit 0; fi; if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && [ -f /system/etc/permissions/privapp-permissions-google.xml ] && grep -q 'gms_sys' /proc/self/mountinfo; then echo MOUNT_OK; else echo MOUNT_FAILED; fi")
+if printf "%s\n" "$mount_out" | grep -q "MOUNT_OK"; then
+  MSG "挂载完成"
+else
+  WARN "挂载失败 (rc1/rc2 非 0 或挂载未生效) — 中止重扫，请检查残留挂载"
+  exit 4
+fi
 
 MSG "启动后台单次重扫与 HAware 网络放行（期间桌面会黑屏重启约 1 分钟，属正常现象）..."
-rsend "rm -f /data/local/tmp/post_rescan.log; setsid /system/bin/sh /data/local/tmp/post_rescan.sh none </dev/null >/dev/null 2>&1 &" >/dev/null
+rm_out=$(rsend "rm -f /data/local/tmp/post_rescan.log; LOCK_HELD=1 LOCK_TOKEN='$LOCK_TOKEN' setsid /system/bin/sh /data/local/tmp/post_rescan.sh none </dev/null >/dev/null 2>&1 & echo POST_RESCAN_LAUNCHED")
+if ! printf "%s\n" "$rm_out" | grep -q "POST_RESCAN_LAUNCHED"; then
+  ERR "启动重扫脚本失败，已释放恢复锁"
+  exit 1
+fi
+# Handoff: post_rescan.sh owns the lease now and releases it after completion/failure;
+# the local trap must not remove the lock.
+LOCK_HANDOFF=1
+LOCK_OWNED=0
 
 sleep 45
 done_ok=0

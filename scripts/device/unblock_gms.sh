@@ -15,6 +15,32 @@ export ANDROID_STORAGE=/storage
 export PATH=/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin
 umask 077
 
+# Caller-handed lock support: when invoked synchronously by a lock holder
+# (e.g. root-on.sh --unblock, RootBridge/ShellWorker), keep its lease fresh
+# without ever releasing it; the caller owns release.
+LOCK_DIR=/data/local/tmp/gms_restore.lock
+LOCK_HEARTBEAT_PID=""
+start_caller_lock_heartbeat() {
+  [ -n "${LOCK_TOKEN:-}" ] || return 0
+  [ -d "$LOCK_DIR" ] || return 0
+  [ "$(cat "$LOCK_DIR/token" 2>/dev/null)" = "$LOCK_TOKEN" ] || return 0
+  (
+    while :; do
+      sleep 15
+      [ -d "$LOCK_DIR" ] || exit 0
+      [ "$(cat "$LOCK_DIR/token" 2>/dev/null)" = "$LOCK_TOKEN" ] || exit 0
+      _hb_ts=$(date +%s 2>/dev/null || echo 0)
+      if printf '%s\n' "$_hb_ts" > "$LOCK_DIR/ts.hb.$$" 2>/dev/null; then
+        chmod 644 "$LOCK_DIR/ts.hb.$$" 2>/dev/null || true
+        mv -f "$LOCK_DIR/ts.hb.$$" "$LOCK_DIR/ts" 2>/dev/null || rm -f "$LOCK_DIR/ts.hb.$$" 2>/dev/null || true
+      fi
+    done
+  ) >/dev/null 2>&1 &
+  LOCK_HEARTBEAT_PID=$!
+  trap 'if [ -n "${LOCK_HEARTBEAT_PID:-}" ]; then kill "$LOCK_HEARTBEAT_PID" 2>/dev/null || true; fi' 0
+}
+start_caller_lock_heartbeat
+
 # /proc/1/environ on MagicOS 8 does not hold BOOTCLASSPATH; read from zygote64/system_server (uid=0) with static fallback.
 _bcp=""
 _dbcp=""
