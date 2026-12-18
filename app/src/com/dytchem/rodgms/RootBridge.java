@@ -808,16 +808,16 @@ final class RootBridge {
                     unblockOut = sendRootCommand(
                             "LOCK_TOKEN='" + token + "' " + force + "sh '" + TMP_DIR + "/unblock_gms.sh'",
                             120000);
-                } catch (java.io.IOException ioe) {
-                    // Remote command exited non-zero (sendRootCommand strict rc semantics):
-                    // merge the failure into unblockOut so the VERIFIED_OK check below reports it
-                    // instead of losing it to the outer catch.
-                    unblockOut = "ERR: root command failed: " + ioe.getMessage();
                 } catch (SocketTimeoutException timeout) {
                     // The remote script may still be running. Keep the lease so another
                     // recovery cannot start until the stale-lock takeover window passes.
                     keepLock = true;
                     throw timeout;
+                } catch (java.io.IOException ioe) {
+                    // Remote command exited non-zero (sendRootCommand strict rc semantics):
+                    // merge the failure into unblockOut so the VERIFIED_OK check below reports it
+                    // instead of losing it to the outer catch.
+                    unblockOut = "ERR: root command failed: " + ioe.getMessage();
                 }
                 String permsOut = sendRootCommand(
                         "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
