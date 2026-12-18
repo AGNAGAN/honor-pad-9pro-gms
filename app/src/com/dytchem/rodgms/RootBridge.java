@@ -93,11 +93,11 @@ final class RootBridge {
             }, "execShell-reader");
             reader.setDaemon(true);
             reader.start();
-            if (!p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+            if (!p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 reader.join(1000);
                 sb.append(outBuf);
-                sb.append("ERR: shell timeout after 30s\n");
+                sb.append("ERR: shell timeout after 60s\n");
             } else {
                 reader.join(2000);
                 sb.append(outBuf);

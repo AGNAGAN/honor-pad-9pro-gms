@@ -1181,7 +1181,7 @@ public class MainActivity extends Activity {
             if (vn != null && !vn.isEmpty()) return vn;
         } catch (Exception ignored) {
         }
-        return "1.2.6";
+        return "1.2.7";
     }
 
     private static long parseLongSafe(String value, long fallback) {
@@ -1402,15 +1402,15 @@ public class MainActivity extends Activity {
                     btnPrimary.setOnClickListener(v -> {
                         cancelPendingAuto();
                         btnPrimary.setText("一键刷新认证宽限");
-                        btnPrimary.setOnClickListener(vv -> triggerAction("unblock_only",
+                        btnPrimary.setOnClickListener(vv -> triggerAction("rotate_grace",
                                 "检测到未认证，正在校验并按需换新 GSF ID、重新 Checkin..."));
                         txtHint.setText("已取消自动刷新，可随时点击按钮刷新认证宽限");
                     });
                     scheduleAutoAction("即将自动换新 GSF ID (点此取消)...", 1800,
-                            () -> triggerAction("unblock_only", "认证宽限失效，自动校验并按需换新 GSF ID 并重新 Checkin..."));
+                            () -> triggerAction("rotate_grace", "认证宽限失效，自动校验并按需换新 GSF ID 并重新 Checkin..."));
                 } else {
                     btnPrimary.setText("一键刷新认证宽限");
-                    btnPrimary.setOnClickListener(v -> triggerAction("unblock_only",
+                    btnPrimary.setOnClickListener(v -> triggerAction("rotate_grace",
                             "检测到未认证，正在校验并按需换新 GSF ID、重新 Checkin..."));
                     txtHint.setText("点击按钮自动校验并按需换新 GSF ID 并重新 Checkin，获取约 25 小时认证宽限（不清数据/账号）");
                 }
