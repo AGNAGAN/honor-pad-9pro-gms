@@ -132,13 +132,20 @@ read_gsf_state() {
   return 1
 }
 
+# Android /system/bin/sh arithmetic wraps at 32 bits: epoch_ms (~1.8e12)
+# overflows to negative values (observed now_ms=-1990999024), which silently
+# disabled the expiring-soon decision branch. Build ms values by string
+# concatenation and compare with awk (doubles are exact for integers < 2^53).
+now_ms_str() { printf '%s000' "$(date +%s 2>/dev/null || echo 0)"; }
+ms_ge() { awk -v a="$1" -v b="$2" -v m="$3" 'BEGIN{exit !(a-b>=m)}'; }
+
 grace_valid() {
   [ "$UNCERTIFIED_STATUS" = "1" ] || return 1
   case "$UNCERTIFIED_EXPIRY_MS" in
     ""|*[!0-9]*) return 1 ;;
   esac
-  _now_ms=$(( $(date +%s 2>/dev/null || echo 0) * 1000 ))
-  [ $((UNCERTIFIED_EXPIRY_MS - _now_ms)) -ge "$ROTATE_MARGIN_MS" ]
+  _now_ms=$(now_ms_str)
+  ms_ge "$UNCERTIFIED_EXPIRY_MS" "$_now_ms" "$ROTATE_MARGIN_MS"
 }
 
 BACKUP_DIR="/data/local/tmp/gms_sys/checkin_backup"
@@ -205,7 +212,7 @@ UNCERTIFIED_STATUS=""
 UNCERTIFIED_EXPIRY_MS=""
 read_gsf_state
 UNCERTIFIED_STATUS=${UNCERTIFIED_STATUS:-unknown}
-NOW_MS=$(( $(date +%s 2>/dev/null || echo 0) * 1000 ))
+NOW_MS=$(now_ms_str)
 ROTATE_NEEDED=0
 ROTATE_REASON=""
 if [ -z "$ANDROID_ID" ] || [ "$ANDROID_ID" = "0" ]; then
@@ -222,7 +229,7 @@ case "$UNCERTIFIED_EXPIRY_MS" in
     ROTATE_REASON="${ROTATE_REASON:+$ROTATE_REASON,}no-expiry"
     ;;
   *)
-    if [ "$NOW_MS" -gt 0 ] && [ $((UNCERTIFIED_EXPIRY_MS - NOW_MS)) -lt "$ROTATE_MARGIN_MS" ]; then
+    if [ "$NOW_MS" != "0000" ] && ! ms_ge "$UNCERTIFIED_EXPIRY_MS" "$NOW_MS" "$ROTATE_MARGIN_MS"; then
       ROTATE_NEEDED=1
       ROTATE_REASON="${ROTATE_REASON:+$ROTATE_REASON,}expiring-soon"
     fi
