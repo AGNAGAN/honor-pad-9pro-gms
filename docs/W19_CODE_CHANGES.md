@@ -15,13 +15,19 @@
 static final String ACCOUNT_BACKUP = GMS_SYS + "/account_backup";
 ```
 
-### 2. 机型门（坑：机型门写窄，+1 行）
+### 2. 机型门（严格匹配 ROD-W19）
 ```java
-- return EXPECTED_MODEL.equals(model)
-+ return (EXPECTED_MODEL.equals(model) || "ROD-W19".equals(model))
-        && EXPECTED_SDK.equals(sdk) && EXPECTED_KERNEL.equals(kernel);
+static final String EXPECTED_MODEL = "ROD-W19";
+static final String EXPECTED_SDK = "34";
+static final String EXPECTED_KERNEL = "5.10.66-android12-9-ge639f4185278";
+
+static boolean isCompatDevice(String model, String sdk, String kernel) {
+    return EXPECTED_MODEL.equals(model)
+            && EXPECTED_SDK.equals(sdk)
+            && EXPECTED_KERNEL.equals(kernel);
+}
 ```
-内核门/SDK 门不动（ROD-W19 内核串逐字符匹配）。
+机型门为严格 `EXPECTED_MODEL = "ROD-W19"`（`equals` 精确匹配）；SDK 门 `34`、内核门 `5.10.66-android12-9-ge639f4185278` 逐字符匹配不变。ROD-W09 不在支持范围。
 
 ### 3. snapshotAccountViaShell（坑 9+10，新增 +38）
 - 仿 snapshotVendingViaShell：原子 staging（`account_backup.tmp` → mv）
