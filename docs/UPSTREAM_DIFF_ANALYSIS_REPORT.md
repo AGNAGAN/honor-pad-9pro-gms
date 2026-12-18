@@ -1,7 +1,7 @@
 # 当前仓库与上游差异分析报告
 
 - 日期：2026-12-18
-- 当前仓库：`AGNAGAN/honor-pad-9pro-gms`，`HEAD = 3edaa6f`（`main`，工作区干净）
+- 当前仓库：`AGNAGAN/honor-pad-9pro-gms`，`HEAD = 06259c7`（`main`；2026-12-18 已合并 v1.2.7、修复 N1/N5/N6 与应用数据还原时机，真机 PASS）
 - 上游仓库：`Dytchem/honor-pad-v8pro-gms`
   - `upstream/main = c7a19ec`（v1.2.6）
   - 最新 tag：`v1.2.7 = 4001e12`（位于 `upstream/fix/auto-rotate-stability`）
@@ -318,7 +318,7 @@
 
 ## 五、回传上游前需要处理的本地遗留问题
 
-> **修复进度（2026-12-18）**：N1/N5/N6 与 UI 分隔符已修（提交 `62c5c30` + catch 顺序修正 `248f962`）；文档不一致已修（`35bb5f5`）；build.sh zip 回退已修（`504f8c4`）；APK 已按 v1.2.7 内容重建并验证（versionCode=14/1.2.7，dex 抽查全绿）。以下为修复后状态存档，未决项仅剩第 6 条设计边界。
+> **修复进度（2026-12-18）**：N1/N5/N6 与 UI 分隔符已修（提交 `62c5c30` + catch 顺序修正 `248f962`）；文档不一致已修（`35bb5f5`）；build.sh zip 回退已修（`504f8c4`）；APK 已按 v1.2.7 内容重建并验证（versionCode=14/1.2.7，dex 抽查全绿）；第 6 条设计边界已由 `097dc04` 解决（应用数据还原移至重扫后，真机 `APP_DATA_RESTORED` PASS）。以下为修复后状态存档。
 
 1. ~~**N1（高）**：`scripts/termux/root-on.sh:136` 成功清理 guard 仍用 `rmdir`，应改为 `rm -rf`，与 `post_rescan.sh`、`RootBridge` 保持一致。~~ ✅ 已修（`62c5c30`：`rm -rf "$GUARD"`）。
 2. ~~**N5（中）**：`RootBridge.sendRootCommand()` 对 `rc!=0` 直接抛异常，导致 `unblock_gms.sh` 的 `UNBLOCK_VERIFY_FAILED` 详情丢失，且 `ShellWorker` 外层 `catch` 不写 `STATE=FAILED`。~~ ✅ 已修（`62c5c30`：两处 unblock 调用方补 `catch (IOException)`；`248f962`：修正 catch 顺序——`SocketTimeoutException` 必须先于 `IOException` 捕获，否则 javac 报不可达分支）。
@@ -328,7 +328,7 @@
    - ~~`CODE_REVIEW_REPORT.md` 仍写 HEAD=`10c06f7`、8 个提交未推送~~ 已更新为合并 v1.2.7 后的实际 HEAD 与 N1/N5/N6 已修状态。
    - ~~`UPSTREAM_BACKPORT_REPORT.md` 基于 v1.2.4，需更新到 v1.2.7。~~ 已标注为历史文档，指向本报告。
 5. ~~**UI 小问题**：`MainActivity.java:1278` 使用 `" ﾷ 账号已备份"`，分隔符字符异常，建议改为 `" · 账号已备份"`。~~ ✅ 已修（`62c5c30`：改为 `" · 账号已备份"`）。
-6. **设计边界（未决）**：重扫前应用数据还原依赖 `packages.list` 中的 GSF uid；冷启动重扫前该行可能不存在，会触发 `APP_DATA_SKIP_NO_UID`（已在 `CODE_REVIEW_REPORT.md` 记录）。若要覆盖该场景，需要改为重扫后还原或从 `dumpsys` 获取 uid。
+6. ~~**设计边界**：重扫前应用数据还原依赖 `packages.list` 中的 GSF uid；冷启动重扫前该行可能不存在，会触发 `APP_DATA_SKIP_NO_UID`。~~ ✅ 已修（`097dc04`：还原块移至 `post_rescan.sh` 重扫后，真机 `APP_DATA_RESTORED gu=10167 gs=10167` PASS；备份 205 文件）。
 
 ---
 
@@ -365,4 +365,4 @@
 - A9 的 `rc!=0` 严格语义——与上游行为分歧，且已在本 fork 以 N5 修复（`62c5c30` + catch 顺序修正 `248f962`）消化；
 - B 类全部 W19 专属内容与 W19 文档。
 
-后续：等待上游作者 review；本地 `main`（`248f962`）含全部 W19 适配与修复，待推送确认。
+后续：等待上游作者 review；本地 `main`（`06259c7`）含全部 W19 适配与修复，待推送确认。
