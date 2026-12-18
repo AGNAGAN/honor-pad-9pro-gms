@@ -1174,7 +1174,7 @@ public class MainActivity extends Activity {
             if (vn != null && !vn.isEmpty()) return vn;
         } catch (Exception ignored) {
         }
-        return "1.2.7";
+        return "1.2.8";
     }
 
     private static long parseLongSafe(String value, long fallback) {
