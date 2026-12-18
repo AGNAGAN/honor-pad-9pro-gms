@@ -788,7 +788,19 @@ final class RootBridge {
                 return "BUSY: 已有恢复任务正在运行，请稍候";
             }
             boolean keepLock = false;
+            Thread hb = null;
             try {
+                hb = new Thread(() -> {
+                    try {
+                        while (!Thread.currentThread().isInterrupted()) {
+                            Thread.sleep(15000);
+                            touchLockDirect(token);
+                        }
+                    } catch (InterruptedException ignored) {
+                    }
+                }, "rodgms-lock-heartbeat");
+                hb.setDaemon(true);
+                hb.start();
                 sendRootCommand(sync + "; printf 'STATE=UNBLOCKING\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 10000);
                 String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
                 String unblockOut;
@@ -796,6 +808,11 @@ final class RootBridge {
                     unblockOut = sendRootCommand(
                             "LOCK_TOKEN='" + token + "' " + force + "sh '" + TMP_DIR + "/unblock_gms.sh'",
                             120000);
+                } catch (java.io.IOException ioe) {
+                    // Remote command exited non-zero (sendRootCommand strict rc semantics):
+                    // merge the failure into unblockOut so the VERIFIED_OK check below reports it
+                    // instead of losing it to the outer catch.
+                    unblockOut = "ERR: root command failed: " + ioe.getMessage();
                 } catch (SocketTimeoutException timeout) {
                     // The remote script may still be running. Keep the lease so another
                     // recovery cannot start until the stale-lock takeover window passes.
@@ -814,6 +831,7 @@ final class RootBridge {
                 String acctSnap = snapshotAccountViaShell(true);
                 return "UNBLOCK_OK\n" + unblockOut + permsOut + "\nACCOUNT_SNAPSHOT: " + acctSnap;
             } finally {
+                if (hb != null) hb.interrupt();
                 if (!keepLock) {
                     cleanupLockSilently(true, token);
                 }

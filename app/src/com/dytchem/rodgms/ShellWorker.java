@@ -296,6 +296,9 @@ public class ShellWorker extends IShellWorker.Stub {
                                 "LOCK_TOKEN='" + token + "' " + force
                                         + "sh '" + RootBridge.TMP_DIR + "/unblock_gms.sh'",
                                 120000);
+                    } catch (java.io.IOException ioe) {
+                        log.append("ERR: root command failed: ").append(ioe.getMessage());
+                        unblockOut = log.toString();
                     } catch (SocketTimeoutException timeout) {
                         // Let the lock lease expire naturally instead of allowing a
                         // concurrent second rotation while the remote script may still run.
