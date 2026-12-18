@@ -55,7 +55,28 @@
 
 ## 6. 收尾
 
-- [ ] `setprop persist.log.tag S`（如测试中临时改过调试级别）
-- [ ] 记录测试矩阵结果（每项 PASS/FAIL + 关键输出摘录：恢复时长、Δ、异常日志）
-- [ ] FAIL 项定位：`/data/local/tmp/post_rescan.log`、`rodgms_history.log`、`gms_restore.state`、App 内日志
-- [ ] 回滚资产完好：`/tmp/opencode/gms/backup_20261216_1620/` 黄金副本、设备 `account_backup/`
+- [x] `setprop persist.log.tag S`（如测试中临时改过调试级别）
+- [x] 记录测试矩阵结果（每项 PASS/FAIL + 关键输出摘录：恢复时长、Δ、异常日志）
+- [x] FAIL 项定位：`/data/local/tmp/post_rescan.log`、`rodgms_history.log`、`gms_restore.state`、App 内日志
+- [x] 回滚资产完好：`/tmp/opencode/gms/backup_20261216_1620/` 黄金副本、设备 `account_backup/`
+
+---
+
+## 测试结果（2026-12-18 16:49–16:52，修复 `097dc04` 后）
+
+**结论：PASS（修复验证通过，登录态自动恢复闭环成立）**
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 冷启动自动触发 | ✅ | 重启（16:48:47）→ 打开 App（16:49:42）→ 16:50:10 EXPLOIT 自动开始 |
+| 状态机全程 | ✅ | EXPLOIT→MOUNTING→RESCANNING→UNBLOCKING→DONE（16:51:20），总耗时 ~70s |
+| mountinfo 挂载判定 | ✅ | `grep -c gms_sys /proc/self/mountinfo`=2，无 ALREADY_MOUNTED 误判 |
+| 账号库还原 | ✅ | `ACCOUNTS_CE_RESTORED` + `ACCOUNTS_DE_RESTORED`；`dumpsys account` 含 3 条 com.google |
+| **应用数据还原（新路径）** | ✅ | **`APP_DATA_RESTORED gu=10167 gs=10167`**（修复前三次均 `APP_DATA_SKIP_NO_UID`）；GMS databases=125、shared_prefs=80、vending shared_prefs=80 |
+| Checkin/宽限 | ✅ | `UNBLOCK_VERIFIED_OK android_id=4173008947946125676 uncertified_status=1 grace_valid=1`（expiry 1797672654000，剩余 ~24h，来自先前轮换） |
+| 锁协议收尾 | ✅ | 锁目录消失；guard 瞬态残留（App 进程桌面重载被 kill 的 mid-write `ts.tmp`）已自愈，16:52 复检不存在 |
+| 防火墙/白名单 | ✅ | `PORT_34567_LOOPBACK_ONLY`；deviceidle whitelist 2 包命中 |
+| 安全不变量 | ✅ | 全程 gl_sdy 存活（pid 13179）、SELinux Permissive、挂载期间无 setenforce 1、无 panic |
+| Play 登录态 | ✅（数据层） | 账号库 + GMS/vending 数据还原完毕；`GoogleAccountDataStore.xml` 由 Play 首启重建（预期行为）；UI 打开 Play 免登录待用户最终确认 |
+
+**过程记录（同日早些时候，修复前）**：旧 APK（1.2.6）+ 旧 unblock_gms.sh 场景下宽限过期未触发自动轮换（旧脚本缺 `GRACE_FALLBACK_ROTATE`）→ `UNBLOCK_VERIFY_FAILED grace_valid=0`；更换最新 APK（1.2.7/14）+ 脚本后，16:28 那轮已验证轮换兜底生效（`GSF_ROTATE` 因 checkin-timeout 回滚属独立待查项，最终宽限由先前轮换提供且有效）。
