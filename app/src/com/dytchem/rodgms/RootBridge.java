@@ -868,25 +868,8 @@ final class RootBridge {
                     try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
                     return "ERR: 挂载失败: " + m;
                 }
-                // Restore GMS/GSF app data (dbs + prefs) from ACCOUNT_BACKUP after mount, before rescan.
-                // Gate: user must be unlocked; skip (report) otherwise. force-stop releases any live DB handles.
-                String appDataRestore = "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
-                        + "/system/bin/am force-stop com.google.android.gms >/dev/null 2>&1; "
-                        + "/system/bin/am force-stop com.google.android.gsf >/dev/null 2>&1; "
-                        + "if [ -d /data/user/0 ] && [ -r /data/system_ce/0/accounts_ce.db ] && [ -d '" + ACCOUNT_BACKUP + "/gms_databases' ]; then "
-                        + "mkdir -p /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases; "
-                        + "cp -a '" + ACCOUNT_BACKUP + "/gms_databases/.' /data/user/0/com.google.android.gms/databases/ 2>/dev/null; "
-                        + "cp -a '" + ACCOUNT_BACKUP + "/gms_shared_prefs/.' /data/user/0/com.google.android.gms/shared_prefs/ 2>/dev/null; "
-                        + "cp -a '" + ACCOUNT_BACKUP + "/gsf_databases/.' /data/user/0/com.google.android.gsf/databases/ 2>/dev/null; "
-                        + "gu=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null); "
-                        + "gs=$(awk '/^com\\.google\\.android\\.gsf / {print $2; exit}' /data/system/packages.list 2>/dev/null); "
-                        + "if [ -z \"$gu\" ] || [ -z \"$gs\" ]; then echo APP_DATA_SKIP_NO_UID; exit 0; fi; "
-                        + "chown -R \"$gu:$gu\" /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs 2>/dev/null; "
-                        + "chown -R \"$gs:$gs\" /data/user/0/com.google.android.gsf/databases 2>/dev/null; "
-                        + "chcon -R u:object_r:privapp_data_file:s0:c512,c768 /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases 2>/dev/null; "
-                        + "echo APP_DATA_RESTORED; else echo APP_DATA_SKIP_LOCKED_OR_NO_BACKUP; fi";
-                String appRestoreOut = sendRootCommand(appDataRestore, 30000);
-                appendHistoryDirect("[RESTORE_FULL]", "appDataRestore=" + (appRestoreOut.trim().isEmpty() ? "(empty)" : appRestoreOut.trim()));
+                // App data restore (GMS/GSF dbs + prefs) now runs inside post_rescan.sh
+                // AFTER PMS has rescanned: pre-rescan packages.list has no GMS/GSF uid rows.
                 String launchOut = sendRootCommand(
                         "rm -f '" + POST_LOG + "'; "
                                 + "LOCK_HELD=1 LOCK_TOKEN='" + token + "' setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 & "
