@@ -1275,7 +1275,7 @@ public class MainActivity extends Activity {
 
         if (mounted) {
             setMetric(dotGms, valGms, subGms, pal.okDot, "已系统级挂载", pal.okFg,
-                    "GMS " + gmsVer + (backupReady ? " · ID已备份" : "") + (accountBackupFlag ? " ﾷ 账号已备份" : ""));
+                    "GMS " + gmsVer + (backupReady ? " · ID已备份" : "") + (accountBackupFlag ? " · 账号已备份" : ""));
             if (netBlocked) {
                 setMetric(dotNet, valNet, subNet, pal.warnDot, "HAware 受限", pal.warnFg, "正在准备自动放行");
             } else if (missingId) {

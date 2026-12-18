@@ -133,7 +133,7 @@ while [ "$i" -lt 5 ]; do
         RESULT=BUSY
       fi
     fi
-    rmdir "$GUARD" 2>/dev/null || true
+    rm -rf "$GUARD" 2>/dev/null || true
     break
   else
     gts_raw=$(cat "$GUARD/ts" 2>/dev/null || true)
