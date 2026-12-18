@@ -30,7 +30,7 @@ fi
 
 if [ $FULL -eq 1 ]; then
   MSG "Unmounting GMS systemless bind mounts; SELinux will be restored only after verification..."
-  UNMOUNT_CMD='umount /system/priv-app 2>/dev/null || true; umount /system/etc/permissions 2>/dev/null || true; still=0; grep -q " /system/priv-app " /proc/mounts && still=1; grep -q " /system/etc/permissions " /proc/mounts && still=1; if [ "$still" -eq 0 ]; then setenforce 1 2>/dev/null || true; echo "UNMOUNTED_SELINUX=$(getenforce 2>/dev/null)"; else echo "STILL_MOUNTED_SELINUX=$(getenforce 2>/dev/null)"; fi'
+  UNMOUNT_CMD='umount /system/priv-app 2>/dev/null || umount -l /system/priv-app 2>/dev/null || true; umount /system/etc/permissions 2>/dev/null || umount -l /system/etc/permissions 2>/dev/null || true; still=0; grep -q "gms_sys" /proc/self/mountinfo && still=1; if [ "$still" -eq 0 ]; then setenforce 1 2>/dev/null || true; echo "UNMOUNTED_SELINUX=$(getenforce 2>/dev/null)"; else echo "STILL_MOUNTED_SELINUX=$(getenforce 2>/dev/null)"; fi'
   unmount_out=$(rsend "$UNMOUNT_CMD")
   if printf '%s\n' "$unmount_out" | grep -q "UNMOUNTED_SELINUX=Enforcing"; then
     MSG "Unmounted & SELinux: Enforcing"
