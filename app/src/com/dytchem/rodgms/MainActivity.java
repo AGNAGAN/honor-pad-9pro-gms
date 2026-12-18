@@ -1315,8 +1315,18 @@ public class MainActivity extends Activity {
                 return;
             } else {
                 // Identity unknown (partial status read) — warn but allow retry.
+                // Integration fix: do not fall through into the auto/manual action
+                // flow with an unknown identity; disable actions (refresh stays
+                // available) unless a lock is already active (handled below).
                 setBadge("状态读取不完整", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
                 txtHint.setText("状态读取不完整（model/sdk/kernel 缺失），请点「刷新」重试");
+                if (!lockActive) {
+                    btnPrimary.setEnabled(false);
+                    btnSecondary.setEnabled(false);
+                    btnTertiary.setEnabled(false);
+                    btnRotate.setEnabled(false);
+                    return;
+                }
             }
         }
 
