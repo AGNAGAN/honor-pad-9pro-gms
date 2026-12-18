@@ -1174,7 +1174,7 @@ public class MainActivity extends Activity {
             if (vn != null && !vn.isEmpty()) return vn;
         } catch (Exception ignored) {
         }
-        return "1.2.6";
+        return "1.2.8";
     }
 
     private static long parseLongSafe(String value, long fallback) {
@@ -1241,6 +1241,7 @@ public class MainActivity extends Activity {
         String state = j.optString("restoreState", "");
         String postTail = j.optString("postLogTail", "");
         String model = j.optString("model", "");
+        String sdk = j.optString("sdk", "");
         String kernel = j.optString("kernel", "");
 
         String summary = "STATE ch=" + channel + " root=" + rootOpen + " mounted=" + mounted
@@ -1301,14 +1302,32 @@ public class MainActivity extends Activity {
         }
 
         if (!compatOk) {
-            setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
-            btnPrimary.setEnabled(false);
-            btnPrimary.setText("已拦截：内核不匹配");
-            btnSecondary.setEnabled(false);
-            btnTertiary.setEnabled(false);
-            btnRotate.setEnabled(false);
-            txtHint.setText("仅支持 ROD-W09 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
-            return;
+            // Distinguish "confirmed mismatch" from "identity unknown" (partial output).
+            boolean identityKnown = !model.isEmpty() && !sdk.isEmpty() && !kernel.isEmpty();
+            if (identityKnown) {
+                setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
+                btnPrimary.setEnabled(false);
+                btnPrimary.setText("已拦截：内核不匹配");
+                btnSecondary.setEnabled(false);
+                btnTertiary.setEnabled(false);
+                btnRotate.setEnabled(false);
+                txtHint.setText("仅支持 ROD-W09 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
+                return;
+            } else {
+                // Identity unknown (partial status read) — warn but allow retry.
+                // Integration fix: do not fall through into the auto/manual action
+                // flow with an unknown identity; disable actions (refresh stays
+                // available) unless a lock is already active (handled below).
+                setBadge("状态读取不完整", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
+                txtHint.setText("状态读取不完整（model/sdk/kernel 缺失），请点「刷新」重试");
+                if (!lockActive) {
+                    btnPrimary.setEnabled(false);
+                    btnSecondary.setEnabled(false);
+                    btnTertiary.setEnabled(false);
+                    btnRotate.setEnabled(false);
+                    return;
+                }
+            }
         }
 
         if (lockActive) {
@@ -1372,15 +1391,15 @@ public class MainActivity extends Activity {
                     btnPrimary.setOnClickListener(v -> {
                         cancelPendingAuto();
                         btnPrimary.setText("一键刷新认证宽限");
-                        btnPrimary.setOnClickListener(vv -> triggerAction("unblock_only",
+                        btnPrimary.setOnClickListener(vv -> triggerAction("rotate_grace",
                                 "检测到未认证，正在校验并按需换新 GSF ID、重新 Checkin..."));
                         txtHint.setText("已取消自动刷新，可随时点击按钮刷新认证宽限");
                     });
                     scheduleAutoAction("即将自动换新 GSF ID (点此取消)...", 1800,
-                            () -> triggerAction("unblock_only", "认证宽限失效，自动校验并按需换新 GSF ID 并重新 Checkin..."));
+                            () -> triggerAction("rotate_grace", "认证宽限失效，自动校验并按需换新 GSF ID 并重新 Checkin..."));
                 } else {
                     btnPrimary.setText("一键刷新认证宽限");
-                    btnPrimary.setOnClickListener(v -> triggerAction("unblock_only",
+                    btnPrimary.setOnClickListener(v -> triggerAction("rotate_grace",
                             "检测到未认证，正在校验并按需换新 GSF ID、重新 Checkin..."));
                     txtHint.setText("点击按钮自动换新 GSF ID 并重新 Checkin，获取约 25 小时认证宽限（不清数据/账号）");
                 }
@@ -1515,7 +1534,14 @@ public class MainActivity extends Activity {
                     btnSecondary.setEnabled(true);
                     btnTertiary.setEnabled(true);
                     btnRotate.setEnabled(true);
-                    appendLog("操作失败（若桌面正在重载属正常现象）: " + e.getMessage());
+                    String msg = e.getMessage();
+                    if (e instanceof android.os.DeadObjectException
+                            || msg != null && msg.contains("Connection reset")
+                            || msg != null && msg.contains("SocketTimeout")) {
+                        appendLog("连接重置（若桌面正在重载属正常现象）: " + msg);
+                    } else {
+                        appendLog("操作失败（若桌面正在重载属正常现象）: " + msg);
+                    }
                     if (isForeground) {
                         probeChannelAndRefresh();
                     }

@@ -51,23 +51,28 @@ public class ShellWorker extends IShellWorker.Stub {
         }
     }
 
-    private static boolean acquireLock() {
-        String r = RootBridge.execShell(
-                "if mkdir '" + RootBridge.LOCK_DIR + "' 2>/dev/null; then "
-                        + "date +%s > '" + RootBridge.LOCK_DIR + "/ts'; echo LOCKED; "
-                        + "else "
-                        + "ts=$(cat '" + RootBridge.LOCK_DIR + "/ts' 2>/dev/null || echo 0); "
-                        + "now=$(date +%s 2>/dev/null || echo 0); "
-                        + "if [ $((now - ts)) -gt 180 ]; then "
-                        + "rm -rf '" + RootBridge.LOCK_DIR + "' && mkdir '" + RootBridge.LOCK_DIR + "' && "
-                        + "date +%s > '" + RootBridge.LOCK_DIR + "/ts' && echo LOCKED; "
-                        + "else echo BUSY; fi; "
-                        + "fi").trim();
-        return r.contains("LOCKED");
+    private static Thread startLockHeartbeat(final String token) {
+        Thread t = new Thread(() -> {
+            try {
+                while (!Thread.currentThread().isInterrupted()) {
+                    Thread.sleep(15000);
+                    RootBridge.touchLockShell(token);
+                }
+            } catch (InterruptedException ignored) {
+            }
+        }, "rodgms-lock-heartbeat");
+        t.setDaemon(true);
+        t.start();
+        return t;
     }
 
-    private static void releaseLock() {
-        RootBridge.execShell("rm -rf '" + RootBridge.LOCK_DIR + "'");
+    private static void stopLockHeartbeat(Thread t) {
+        if (t == null) return;
+        t.interrupt();
+        try {
+            t.join(1000);
+        } catch (InterruptedException ignored) {
+        }
     }
 
     private static void writeState(String state) {
@@ -79,8 +84,7 @@ public class ShellWorker extends IShellWorker.Stub {
         if (!new File("/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").isFile()) {
             return false;
         }
-        String r = RootBridge.execShell(
-                "pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && echo MOUNTED").trim();
+        String r = RootBridge.execShell("grep -q 'gms_sys' /proc/self/mountinfo && echo MOUNTED").trim();
         return r.contains("MOUNTED");
     }
 
@@ -136,13 +140,15 @@ public class ShellWorker extends IShellWorker.Stub {
         try {
             deployAssetsFromApk(apkPath);
             String batchCmd =
-                    "mounted=0; [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && "
-                            + "pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && mounted=1\n"
+                    "mounted=0; [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && grep -q 'gms_sys' /proc/self/mountinfo && mounted=1\n"
                             + "gms_ver=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                             + "vend_ver=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                             + "vend_vc=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionCode=/{print $2; exit}' | awk '{print $1}' | tr -cd '0-9')\n"
-                            + "gms_uid=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
-                            + "play_uid=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
+                            + "gms_uid=$(awk '/^com\\.google\\.android\\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null)\n"
+                            + "play_uid=$(awk '/^com\\.android\\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null)\n"
+                            + "[ -z \"$gms_uid\" ] && gms_uid=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
+                            + "[ -z \"$play_uid\" ] && play_uid=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
+                            + "gms_uid=${gms_uid:-10223}; play_uid=${play_uid:-10309}\n"
                             + "gms_res=1; play_res=1\n"
                             + "if [ -n \"$gms_uid\" ] && [ -n \"$play_uid\" ] && [ -s /data/local/tmp/network-control.dex ]; then "
                             + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null); "
@@ -264,11 +270,14 @@ public class ShellWorker extends IShellWorker.Stub {
                 return "SNAPSHOT: " + snap + "\n" + g;
             }
             if ("unblock_only".equals(action) || "rotate_grace".equals(action)) {
-                if (!acquireLock()) {
+                String token = RootBridge.newLockToken();
+                if (!RootBridge.acquireLockShell(token)) {
                     return "BUSY: 已有恢复任务正在运行，请稍候";
                 }
                 boolean keepLock = false;
+                Thread hb = null;
                 try {
+                    hb = startLockHeartbeat(token);
                     deployAssetsFromApk(apkPath);
                     writeState("UNBLOCKING");
                     startGhostLockIfNeeded();
@@ -276,7 +285,10 @@ public class ShellWorker extends IShellWorker.Stub {
                     String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
                     String unblockOut;
                     try {
-                        unblockOut = RootBridge.sendRootCommand(force + "sh '" + RootBridge.TMP_DIR + "/unblock_gms.sh'", 120000);
+                        unblockOut = RootBridge.sendRootCommand(
+                                "LOCK_TOKEN='" + token + "' " + force
+                                        + "sh '" + RootBridge.TMP_DIR + "/unblock_gms.sh'",
+                                120000);
                     } catch (SocketTimeoutException timeout) {
                         // Let the lock lease expire naturally instead of allowing a
                         // concurrent second rotation while the remote script may still run.
@@ -293,8 +305,9 @@ public class ShellWorker extends IShellWorker.Stub {
                     writeState("DONE");
                     return "UNBLOCK_OK\n" + log;
                 } finally {
+                    stopLockHeartbeat(hb);
                     if (!keepLock) {
-                        releaseLock();
+                        RootBridge.cleanupLockSilently(false, token);
                     }
                 }
             }
@@ -302,39 +315,57 @@ public class ShellWorker extends IShellWorker.Stub {
                 if (isGmsSystemMounted()) {
                     return "ALREADY_MOUNTED";
                 }
-                if (!acquireLock()) {
+                String token = RootBridge.newLockToken();
+                if (!RootBridge.acquireLockShell(token)) {
                     return "BUSY: 已有恢复任务正在运行，请稍候";
                 }
+                boolean leaveLock = false;
+                Thread hb = null;
                 try {
+                    hb = startLockHeartbeat(token);
                     deployAssetsFromApk(apkPath);
                     writeState("EXPLOIT");
                     if (!new File(RootBridge.GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").isFile()) {
-                        releaseLock();
+                        writeState("FAILED");
                         return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
                     }
                     startGhostLockIfNeeded();
                     writeState("MOUNTING");
                     String m = RootBridge.sendRootCommand(
-                            "mount --bind '" + RootBridge.GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null || true; "
-                                    + "mount --bind '" + RootBridge.GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null || true; "
-                                    + "if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
-                                    + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ]; "
-                                    + "then echo MOUNT_OK; else echo MOUNT_FAIL; fi", 15000);
+                            "mount --bind '" + RootBridge.GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null; rc1=$?; "
+                                    + "mount --bind '" + RootBridge.GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null; rc2=$?; "
+                                    + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=$rc1 rc2=$rc2; exit 0; fi; "
+                                    + "[ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
+                                    + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ] "
+                                    + "&& grep -q 'gms_sys' /proc/self/mountinfo && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                     if (!m.contains("MOUNT_OK")) {
-                        releaseLock();
+                        writeState("FAILED");
                         return "ERR: 挂载失败: " + m;
                     }
                     writeState("RESCANNING");
-                    RootBridge.sendRootCommand(
+                    String launchOut = RootBridge.sendRootCommand(
                             "rm -f '" + RootBridge.POST_LOG + "'; "
-                                    + "LOCK_HELD=1 setsid /system/bin/sh '" + RootBridge.TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
+                                    + "LOCK_HELD=1 LOCK_TOKEN='" + token + "' setsid /system/bin/sh '" + RootBridge.TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 & "
+                                    + "echo POST_RESCAN_LAUNCHED",
                             10000);
+                    if (!launchOut.contains("POST_RESCAN_LAUNCHED")) {
+                        writeState("FAILED");
+                        return "ERR: 重扫脚本启动未确认";
+                    }
+                    // post_rescan.sh now owns the token-matched lease and releases it on exit/failure.
+                    leaveLock = true;
                     return "RESCAN_STARTED";
                 } catch (SocketTimeoutException timeout) {
+                    leaveLock = true;
                     return "ERR: 挂载或重扫启动超时；锁保留到租约过期或远端任务自行清理: " + timeout.getMessage();
                 } catch (Exception e) {
-                    releaseLock();
+                    writeState("FAILED");
                     return "ERR: " + e.getMessage();
+                } finally {
+                    stopLockHeartbeat(hb);
+                    if (!leaveLock) {
+                        RootBridge.cleanupLockSilently(false, token);
+                    }
                 }
             }
             return "ERR: Unknown action " + action;
