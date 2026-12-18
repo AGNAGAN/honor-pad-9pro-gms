@@ -32,6 +32,9 @@ final class RootBridge {
     static final String VENDING_CACHE = GMS_SYS + "/vending_update";
     static final String CHECKIN_BACKUP = GMS_SYS + "/checkin_backup";
     static final String LOCK_DIR = TMP_DIR + "/gms_restore.lock";
+    static final String LOCK_GUARD = LOCK_DIR + ".guard";
+    static final int LOCK_STALE_SECONDS = 180;
+    static final int LOCK_GUARD_STALE_SECONDS = 30;
     static final String STATE_FILE = TMP_DIR + "/gms_restore.state";
     static final String NET_STATE_FILE = TMP_DIR + "/gms_net.state";
     static final String HISTORY_LOG = TMP_DIR + "/rodgms_history.log";
@@ -224,7 +227,7 @@ final class RootBridge {
     static JSONObject pollProgressDirectRoot() throws Exception {
         String raw = sendRootCommand(
                 "echo \"__KV__:state=$(awk -F= '/^STATE=/{print $2; exit}' '" + STATE_FILE + "' 2>/dev/null)\"\n"
-                        + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
+                        + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); case \"$ts\" in ''|*[!0-9]*) ts=0 ;; esac; tok=$(cat '" + LOCK_DIR + "/token' 2>/dev/null || echo ''); now=$(date +%s); [ -n \"$tok\" ] && [ $((now - ts)) -lt " + LOCK_STALE_SECONDS + " ] && lock_act=1; fi\n"
                         + "echo \"__KV__:lockActive=$lock_act\"",
                 5000);
         JSONObject j = new JSONObject();
@@ -320,14 +323,187 @@ final class RootBridge {
     }
 
     static boolean isLockActiveJava() {
+        if (readFileTrim(LOCK_DIR + "/token").isEmpty()) return false;
         String tsStr = readFileTrim(LOCK_DIR + "/ts");
         if (tsStr.isEmpty()) return false;
         try {
             long ts = Long.parseLong(tsStr);
             long now = System.currentTimeMillis() / 1000L;
-            return (now - ts) < 180L;
+            return (now - ts) < LOCK_STALE_SECONDS;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    static String newLockToken() {
+        return "rod_" + Long.toHexString(System.currentTimeMillis()) + "_"
+                + Long.toHexString(System.nanoTime());
+    }
+
+    static String lockAcquireCommand(String token) {
+        return "TOKEN='" + token + "'\n"
+                + "LOCK='" + LOCK_DIR + "'\n"
+                + "GUARD='" + LOCK_GUARD + "'\n"
+                + "RESULT=BUSY\n"
+                + "i=0\n"
+                + "while [ \"$i\" -lt 5 ]; do\n"
+                + "  i=$((i + 1))\n"
+                + "  if mkdir \"$GUARD\" 2>/dev/null; then\n"
+                + "    chown 2000:2000 \"$GUARD\" 2>/dev/null || true\n"
+                + "    chmod 700 \"$GUARD\" 2>/dev/null || true\n"
+                + "    guard_ok=0\n"
+                + "    if printf '%s\\n' \"$TOKEN\" > \"$GUARD/token\" 2>/dev/null; then\n"
+                + "      gnow_w=$(date +%s 2>/dev/null || echo 0)\n"
+                + "      if printf '%s\\n' \"$gnow_w\" > \"$GUARD/ts.tmp.$$\" 2>/dev/null && mv -f \"$GUARD/ts.tmp.$$\" \"$GUARD/ts\" 2>/dev/null; then\n"
+                + "        chmod 644 \"$GUARD/token\" \"$GUARD/ts\" 2>/dev/null || true\n"
+                + "        [ \"$(cat \"$GUARD/token\" 2>/dev/null || echo '')\" = \"$TOKEN\" ] && guard_ok=1\n"
+                + "      else\n"
+                + "        rm -f \"$GUARD/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "      fi\n"
+                + "    fi\n"
+                + "    if [ \"$guard_ok\" -ne 1 ]; then\n"
+                + "      rmdir \"$GUARD\" 2>/dev/null || rm -rf \"$GUARD\" 2>/dev/null || true\n"
+                + "      sleep 1\n"
+                + "      continue\n"
+                + "    fi\n"
+                + "    if [ -d \"$LOCK\" ]; then\n"
+                + "      cur=$(cat \"$LOCK/token\" 2>/dev/null || echo '')\n"
+                + "      ts=$(cat \"$LOCK/ts\" 2>/dev/null || echo 0)\n"
+                + "      case \"$ts\" in ''|*[!0-9]*) ts=0 ;; esac\n"
+                + "      now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "      if [ \"$cur\" = \"$TOKEN\" ]; then\n"
+                + "        now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "        if printf '%s\\n' \"$now\" > \"$LOCK/ts.tmp.$$\" 2>/dev/null; then\n"
+                + "          chmod 644 \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "          mv -f \"$LOCK/ts.tmp.$$\" \"$LOCK/ts\" 2>/dev/null || rm -f \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "        fi\n"
+                + "        RESULT=LOCKED_SAME\n"
+                + "      elif [ $((now - ts)) -lt 180 ]; then\n"
+                + "        RESULT=BUSY\n"
+                + "      else\n"
+                + "        rm -rf \"$LOCK\" 2>/dev/null || true\n"
+                + "        if mkdir \"$LOCK\" 2>/dev/null; then\n"
+                + "          chown 2000:2000 \"$LOCK\" 2>/dev/null || true\n"
+                + "          chmod 700 \"$LOCK\" 2>/dev/null || true\n"
+                + "          now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "          if printf '%s\\n' \"$TOKEN\" > \"$LOCK/token\" 2>/dev/null && printf '%s\\n' \"$now\" > \"$LOCK/ts.tmp.$$\" 2>/dev/null && mv -f \"$LOCK/ts.tmp.$$\" \"$LOCK/ts\" 2>/dev/null; then\n"
+                + "            chmod 644 \"$LOCK/token\" \"$LOCK/ts\" 2>/dev/null || true\n"
+                + "            RESULT=LOCKED_STALE\n"
+                + "          else\n"
+                + "            rm -f \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "            rm -rf \"$LOCK\" 2>/dev/null || true\n"
+                + "            RESULT=BUSY\n"
+                + "          fi\n"
+                + "        else\n"
+                + "          RESULT=BUSY\n"
+                + "        fi\n"
+                + "      fi\n"
+                + "    else\n"
+                + "      if mkdir \"$LOCK\" 2>/dev/null; then\n"
+                + "        chown 2000:2000 \"$LOCK\" 2>/dev/null || true\n"
+                + "        chmod 700 \"$LOCK\" 2>/dev/null || true\n"
+                + "        now=$(date +%s 2>/dev/null || echo 0)\n"
+                + "        if printf '%s\\n' \"$TOKEN\" > \"$LOCK/token\" 2>/dev/null && printf '%s\\n' \"$now\" > \"$LOCK/ts.tmp.$$\" 2>/dev/null && mv -f \"$LOCK/ts.tmp.$$\" \"$LOCK/ts\" 2>/dev/null; then\n"
+                + "          chmod 644 \"$LOCK/token\" \"$LOCK/ts\" 2>/dev/null || true\n"
+                + "          RESULT=LOCKED\n"
+                + "        else\n"
+                + "          rm -f \"$LOCK/ts.tmp.$$\" 2>/dev/null || true\n"
+                + "          rm -rf \"$LOCK\" 2>/dev/null || true\n"
+                + "          RESULT=BUSY\n"
+                + "        fi\n"
+                + "      else\n"
+                + "        RESULT=BUSY\n"
+                + "      fi\n"
+                + "    fi\n"
+                + "    rm -rf \"$GUARD\" 2>/dev/null || true\n"
+                + "    break\n"
+                + "  else\n"
+                + "    gts_raw=$(cat \"$GUARD/ts\" 2>/dev/null || true)\n"
+                + "    case \"$gts_raw\" in ''|*[!0-9]*) gts=0 ;; *) gts=$gts_raw ;; esac\n"
+                + "    gmtime=$(stat -c %Y \"$GUARD\" 2>/dev/null || echo 0)\n"
+                + "    case \"$gmtime\" in ''|*[!0-9]*) gmtime=0 ;; esac\n"
+                + "    [ \"$gts\" -gt 0 ] || gts=$gmtime\n"
+                + "    gtok=$(cat \"$GUARD/token\" 2>/dev/null || true)\n"
+                + "    gnow=$(date +%s 2>/dev/null || echo 0)\n"
+                + "    if [ \"$gts\" -gt 0 ] && [ $((gnow - gts)) -ge 30 ]; then\n"
+                + "      tomb=\"$GUARD.reap.$$\"\n"
+                + "      if mv \"$GUARD\" \"$tomb\" 2>/dev/null; then\n"
+                + "        moved_tok=$(cat \"$tomb/token\" 2>/dev/null || true)\n"
+                + "        moved_ts_raw=$(cat \"$tomb/ts\" 2>/dev/null || true)\n"
+                + "        moved_mtime=$(stat -c %Y \"$tomb\" 2>/dev/null || echo 0)\n"
+                + "        case \"$moved_mtime\" in ''|*[!0-9]*) moved_mtime=0 ;; esac\n"
+                + "        if [ \"$moved_tok\" = \"$gtok\" ] && [ \"$moved_ts_raw\" = \"$gts_raw\" ] && [ \"$moved_mtime\" = \"$gmtime\" ]; then\n"
+                + "          rm -rf \"$tomb\" 2>/dev/null || true\n"
+                + "        else\n"
+                + "          if [ ! -e \"$GUARD\" ]; then\n"
+                + "            mv \"$tomb\" \"$GUARD\" 2>/dev/null || rm -rf \"$tomb\" 2>/dev/null || true\n"
+                + "          else\n"
+                + "            rm -rf \"$tomb\" 2>/dev/null || true\n"
+                + "          fi\n"
+                + "        fi\n"
+                + "      fi\n"
+                + "    fi\n"
+                + "    sleep 1\n"
+                + "  fi\n"
+                + "done\n"
+                + "echo \"LOCK_RESULT=$RESULT\"";
+    }
+
+    static String lockTouchCommand(String token) {
+        return "if [ -d '" + LOCK_DIR + "' ] && [ \"$(cat '" + LOCK_DIR + "/token' 2>/dev/null)\" = '" + token + "' ]; then\n"
+                + "  ts=$(date +%s 2>/dev/null || echo 0)\n"
+                + "  if printf '%s\\n' \"$ts\" > '" + LOCK_DIR + "/ts.tmp.$$' 2>/dev/null; then\n"
+                + "    chmod 644 '" + LOCK_DIR + "/ts.tmp.$$' 2>/dev/null || true\n"
+                + "    if mv -f '" + LOCK_DIR + "/ts.tmp.$$' '" + LOCK_DIR + "/ts' 2>/dev/null; then\n"
+                + "      echo LOCK_TOUCHED\n"
+                + "    else\n"
+                + "      rm -f '" + LOCK_DIR + "/ts.tmp.$$' 2>/dev/null || true\n"
+                + "      echo LOCK_TOUCH_FAILED\n"
+                + "    fi\n"
+                + "  else\n"
+                + "    echo LOCK_TOUCH_FAILED\n"
+                + "  fi\n"
+                + "else\n"
+                + "  echo LOCK_NOT_OWNED\n"
+                + "fi";
+    }
+
+    static String lockReleaseCommand(String token) {
+        return "if [ -d '" + LOCK_DIR + "' ] && [ \"$(cat '" + LOCK_DIR + "/token' 2>/dev/null)\" = '" + token + "' ]; then "
+                + "rm -rf '" + LOCK_DIR + "' 2>/dev/null || true; echo LOCK_RELEASED; "
+                + "else echo LOCK_NOT_OWNED; fi";
+    }
+
+    static boolean acquireLockDirect(String token) throws Exception {
+        String out = sendRootCommand(lockAcquireCommand(token), 10000);
+        return out.contains("LOCK_RESULT=LOCKED");
+    }
+
+    static boolean acquireLockShell(String token) {
+        String out = execShell(lockAcquireCommand(token));
+        return out.contains("LOCK_RESULT=LOCKED");
+    }
+
+    static void touchLockDirect(String token) {
+        try {
+            sendRootCommand(lockTouchCommand(token), 5000);
+        } catch (Exception ignored) {
+        }
+    }
+
+    static void touchLockShell(String token) {
+        execShell(lockTouchCommand(token));
+    }
+
+    static void cleanupLockSilently(boolean directRoot, String token) {
+        if (token == null || token.isEmpty()) return;
+        try {
+            if (directRoot) {
+                sendRootCommand(lockReleaseCommand(token), 5000);
+            } else {
+                execShell(lockReleaseCommand(token));
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -413,7 +589,7 @@ final class RootBridge {
                 + "aid=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^android_id=//p' | head -n 1)\n"
                 + "uncert=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status=//p' | head -n 1)\n"
                 + "uncert_exp=$(printf '%s\\n' \"$gsf_state\" | sed -n 's/^uncertified_status_expiration_time_ms=//p' | head -n 1)\n"
-                + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
+                + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); case \"$ts\" in ''|*[!0-9]*) ts=0 ;; esac; tok=$(cat '" + LOCK_DIR + "/token' 2>/dev/null || echo ''); now=$(date +%s); [ -n \"$tok\" ] && [ $((now - ts)) -lt " + LOCK_STALE_SECONDS + " ] && lock_act=1; fi\n"
                 + "echo \"__KV__:mounted=$mounted\"\n"
                 + "echo \"__KV__:gmsVersion=$gms_ver\"\n"
                 + "echo \"__KV__:vendingVersion=$vend_ver\"\n"
@@ -498,21 +674,31 @@ final class RootBridge {
             return "SNAPSHOT: " + snap + "\n" + g;
         }
         if ("unblock_only".equals(action) || "rotate_grace".equals(action)) {
-            String lockRes = sendRootCommand(
-                    "if mkdir '" + LOCK_DIR + "' 2>/dev/null; then date +%s > '" + LOCK_DIR + "/ts'; echo LOCKED; "
-                            + "else ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); "
-                            + "if [ $((now - ts)) -gt 180 ]; then rm -rf '" + LOCK_DIR + "' && mkdir '" + LOCK_DIR + "' && date +%s > '" + LOCK_DIR + "/ts' && echo LOCKED; "
-                            + "else echo BUSY; fi; fi", 8000);
-            if (!lockRes.contains("LOCKED")) {
+            String token = newLockToken();
+            if (!acquireLockDirect(token)) {
                 return "BUSY: 已有恢复任务正在运行，请稍候";
             }
             boolean keepLock = false;
+            Thread hb = null;
             try {
+                hb = new Thread(() -> {
+                    try {
+                        while (!Thread.currentThread().isInterrupted()) {
+                            Thread.sleep(15000);
+                            touchLockDirect(token);
+                        }
+                    } catch (InterruptedException ignored) {
+                    }
+                }, "rodgms-lock-heartbeat");
+                hb.setDaemon(true);
+                hb.start();
                 sendRootCommand(sync + "; printf 'STATE=UNBLOCKING\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 10000);
                 String force = "rotate_grace".equals(action) ? "FORCE_ROTATE=1 " : "";
                 String unblockOut;
                 try {
-                    unblockOut = sendRootCommand(force + "sh '" + TMP_DIR + "/unblock_gms.sh'", 120000);
+                    unblockOut = sendRootCommand(
+                            "LOCK_TOKEN='" + token + "' " + force + "sh '" + TMP_DIR + "/unblock_gms.sh'",
+                            120000);
                 } catch (SocketTimeoutException timeout) {
                     // The remote script may still be running. Keep the lease so another
                     // recovery cannot start until the stale-lock takeover window passes.
@@ -530,58 +716,65 @@ final class RootBridge {
                 sendRootCommand("printf 'STATE=DONE\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000);
                 return "UNBLOCK_OK\n" + unblockOut + permsOut;
             } finally {
+                if (hb != null) hb.interrupt();
                 if (!keepLock) {
-                    try {
-                        sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
-                    } catch (Exception ignored) {
-                    }
+                    cleanupLockSilently(true, token);
                 }
             }
         }
         if ("restore_full".equals(action)) {
             String chk = sendRootCommand(
                     "echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true; "
-                            + "[ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && "
-                            + "/data/local/tmp/suid 2000 2000 /system/bin/pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && echo MOUNTED || echo UNMOUNTED",
+                            + "if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && grep -q 'gms_sys' /proc/self/mountinfo; then echo MOUNTED; else echo UNMOUNTED; fi",
                     10000);
             if (chk.contains("MOUNTED")) {
                 return "ALREADY_MOUNTED";
             }
-            String lockRes = sendRootCommand(
-                    "if mkdir '" + LOCK_DIR + "' 2>/dev/null; then date +%s > '" + LOCK_DIR + "/ts'; echo LOCKED; "
-                            + "else ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); "
-                            + "if [ $((now - ts)) -gt 180 ]; then rm -rf '" + LOCK_DIR + "' && mkdir '" + LOCK_DIR + "' && date +%s > '" + LOCK_DIR + "/ts' && echo LOCKED; "
-                            + "else echo BUSY; fi; fi", 8000);
-            if (!lockRes.contains("LOCKED")) {
+            String token = newLockToken();
+            if (!acquireLockDirect(token)) {
                 return "BUSY: 已有恢复任务正在运行，请稍候";
             }
+            boolean leaveLock = false;
             try {
                 sendRootCommand(sync, 10000);
                 String m = sendRootCommand(
                         "if [ ! -f '" + GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk' ]; then echo NO_GMS_SYS; exit 0; fi; "
-                                + "mount --bind '" + GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null || true; "
-                                + "mount --bind '" + GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null || true; "
-                                + "if [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
-                                + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ]; "
-                                + "then echo MOUNT_OK; else echo MOUNT_FAIL; fi", 15000);
+                                + "mount --bind '" + GMS_SYS + "/priv-app' /system/priv-app 2>/dev/null; rc1=$?; "
+                                + "mount --bind '" + GMS_SYS + "/permissions' /system/etc/permissions 2>/dev/null; rc2=$?; "
+                                + "if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then echo MOUNT_FAILED rc1=$rc1 rc2=$rc2; exit 0; fi; "
+                                + "[ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] "
+                                + "&& [ -f /system/etc/permissions/privapp-permissions-google.xml ] "
+                                + "&& grep -q 'gms_sys' /proc/self/mountinfo && echo MOUNT_OK || echo MOUNT_FAILED", 15000);
                 if (m.contains("NO_GMS_SYS")) {
-                    sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                    try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
                     return "ERR: 缺少 /data/local/tmp/gms_sys，请先按仓库说明完成初次部署";
                 }
                 if (!m.contains("MOUNT_OK")) {
-                    sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                    try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
                     return "ERR: 挂载失败: " + m;
                 }
-                sendRootCommand(
+                String launchOut = sendRootCommand(
                         "rm -f '" + POST_LOG + "'; "
-                                + "LOCK_HELD=1 setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 &",
+                                + "LOCK_HELD=1 LOCK_TOKEN='" + token + "' setsid /system/bin/sh '" + TMP_DIR + "/post_rescan.sh' 'com.dytchem.rodgms/.MainActivity' </dev/null >/dev/null 2>&1 & "
+                                + "echo POST_RESCAN_LAUNCHED",
                         10000);
+                if (!launchOut.contains("POST_RESCAN_LAUNCHED")) {
+                    try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
+                    return "ERR: 重扫脚本启动未确认";
+                }
+                // post_rescan.sh now owns the token-matched lease and releases it on exit/failure.
+                leaveLock = true;
                 return "RESCAN_STARTED";
             } catch (SocketTimeoutException timeout) {
+                leaveLock = true;
                 return "ERR: 挂载或重扫启动超时；锁保留到租约过期或远端任务自行清理: " + timeout.getMessage();
             } catch (Exception e) {
-                sendRootCommand("rm -rf '" + LOCK_DIR + "'", 5000);
+                try { sendRootCommand("printf 'STATE=FAILED\\nUPDATED=%s\\n' \"$(date +%s)\" > '" + STATE_FILE + "' && chmod 644 '" + STATE_FILE + "'", 5000); } catch (Exception ignored) {}
                 return "ERR: " + e.getMessage();
+            } finally {
+                if (!leaveLock) {
+                    cleanupLockSilently(true, token);
+                }
             }
         }
         return "ERR: Unknown action " + action;
