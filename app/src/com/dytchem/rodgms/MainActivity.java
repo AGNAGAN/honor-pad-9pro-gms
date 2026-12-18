@@ -1241,6 +1241,7 @@ public class MainActivity extends Activity {
         String state = j.optString("restoreState", "");
         String postTail = j.optString("postLogTail", "");
         String model = j.optString("model", "");
+        String sdk = j.optString("sdk", "");
         String kernel = j.optString("kernel", "");
 
         String summary = "STATE ch=" + channel + " root=" + rootOpen + " mounted=" + mounted
@@ -1301,14 +1302,22 @@ public class MainActivity extends Activity {
         }
 
         if (!compatOk) {
-            setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
-            btnPrimary.setEnabled(false);
-            btnPrimary.setText("已拦截：内核不匹配");
-            btnSecondary.setEnabled(false);
-            btnTertiary.setEnabled(false);
-            btnRotate.setEnabled(false);
-            txtHint.setText("仅支持 ROD-W09 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
-            return;
+            // Distinguish "confirmed mismatch" from "identity unknown" (partial output).
+            boolean identityKnown = !model.isEmpty() && !sdk.isEmpty() && !kernel.isEmpty();
+            if (identityKnown) {
+                setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
+                btnPrimary.setEnabled(false);
+                btnPrimary.setText("已拦截：内核不匹配");
+                btnSecondary.setEnabled(false);
+                btnTertiary.setEnabled(false);
+                btnRotate.setEnabled(false);
+                txtHint.setText("仅支持 ROD-W09 / SDK 34 / " + RootBridge.EXPECTED_KERNEL + "（当前 " + model + " / " + kernel + "）");
+                return;
+            } else {
+                // Identity unknown (partial status read) — warn but allow retry.
+                setBadge("状态读取不完整", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
+                txtHint.setText("状态读取不完整（model/sdk/kernel 缺失），请点「刷新」重试");
+            }
         }
 
         if (lockActive) {
@@ -1515,7 +1524,14 @@ public class MainActivity extends Activity {
                     btnSecondary.setEnabled(true);
                     btnTertiary.setEnabled(true);
                     btnRotate.setEnabled(true);
-                    appendLog("操作失败（若桌面正在重载属正常现象）: " + e.getMessage());
+                    String msg = e.getMessage();
+                    if (e instanceof android.os.DeadObjectException
+                            || msg != null && msg.contains("Connection reset")
+                            || msg != null && msg.contains("SocketTimeout")) {
+                        appendLog("连接重置（若桌面正在重载属正常现象）: " + msg);
+                    } else {
+                        appendLog("操作失败（若桌面正在重载属正常现象）: " + msg);
+                    }
                     if (isForeground) {
                         probeChannelAndRefresh();
                     }
