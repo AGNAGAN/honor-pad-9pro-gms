@@ -78,6 +78,13 @@
 - **框架**：作者补了一半剪枝（/data/app 有 vending_update；/data/user/0+accounts 无覆盖）——本适配是补全快照模式，非范式转换
 - **边界**：剪枝仅在 W19 实测，W09 未测；上游持久化声明对 W09 可能成立（机型/MagicOS 差异），当前证据只够断言「该假设在 W19 被证伪」，不足以断言上游设计错误
 
+## 八、后续更新（2026-12-18）
+
+- 上游 v1.2.7 已合并（`8c0dcb5`）；N1/N5/N6 等遗留修复完成（`62c5c30`/`248f962`/`504f8c4`）
+- 应用数据还原时机缺陷（重扫前 `APP_DATA_SKIP_NO_UID`）已修复（`097dc04`：还原移至 `post_rescan.sh` 重扫后），真机验证登录态自动恢复 PASS（备份 205 文件、`APP_DATA_RESTORED`、账号/数据三绿，详见 `REAL_DEVICE_TEST_CHECKLIST.md`）
+- 通用修复已回传上游 PR #1–#5（mountinfo/事务化备份/统一锁协议/SELinux 重试/UI 状态区分）；W19 专属内容保留 fork
+- 本报告与 `W19_PITFALLS.md` 为 12-16 过程记录；代码现状以仓库 HEAD 为准（`W19_CODE_CHANGES.md` §九 变更记录链）
+
 ## 七、遗留与回滚
 
 - 收尾项：点「缓存新版 Play + 授权」填 0 分包缓存（vending_update，止住每次重下 55.x）

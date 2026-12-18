@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16（同日更新：补充真机实测结论；深夜更新：合并后复核新增发现，见第八节）
 - 合并基线：本地 `main` = `bfe53a4`（`fix: fourth rework round ...`），合并上游 `upstream/main` = `c7a19ec`（包含上游 `v1.2.5` / `v1.2.6` 变更），合并提交 `5f8816e`；随后已合并 v1.2.7（`4001e12`，合并提交 `8c0dcb5`）；真机实测阶段另有两个修复提交 `3d64e09`（锁 guard 残留）与 `6e1505f`（挂载判定改用 mountinfo）。
-- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）。真机实测阶段共三个修复提交：`3d64e09`（锁 guard 残留）、`6e1505f`（挂载判定改用 mountinfo）、`d33a416`（root-off 惰性卸载兜底）。当前本地 HEAD = `62c5c30`（含 v1.2.7 合并 `8c0dcb5` 与 N1/N5/N6 修复提交），**领先远端 `origin/main`（`bfe53a4`）12 个提交，尚未推送**。
+- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）。真机实测阶段共三个修复提交：`3d64e09`（锁 guard 残留）、`6e1505f`（挂载判定改用 mountinfo）、`d33a416`（root-off 惰性卸载兜底）。随后合并 v1.2.7（`8c0dcb5`）、修复 N1/N5/N6（`62c5c30` + catch 顺序 `248f962`）、build.sh zip 回退（`504f8c4`）、应用数据还原时机修复（`097dc04`，真机 PASS）。当前本地 HEAD = `06259c7`（含 v1.2.7 合并与全部修复），**领先远端 `origin/main`（`bfe53a4`）19 个提交，尚未推送**；真机验证见 `REAL_DEVICE_TEST_CHECKLIST.md`（PASS）。
 
 > [!IMPORTANT]
 > **验证边界（如实声明）**
@@ -152,7 +152,7 @@
 6. 从外部主机对 `:34567` 的 IPv4/IPv6 实际阻断（仅验证了规则存在与 loopback 可达）。
 7. 可重复构建：构建依赖本机 keystore 与离线补位流程，未在干净环境声明可重复构建。
 
-## 七、合并后复核（2026-12-16 深夜，复核时 HEAD = `10c06f7`，当前 HEAD = `62c5c30`，静态审查）
+## 七、合并后复核（2026-12-16 深夜，复核时 HEAD = `10c06f7`；文档更新时 HEAD = `06259c7`，静态审查）
 
 > 审计方法：双 subagent 分层审查（Java 层 / shell 脚本层）+ 主会话直接通读全部关键文件交叉验证；adb 不可用，全部结论基于源码实证（行号已逐条核对）。
 
@@ -161,7 +161,7 @@
 | # | 严重度 | 发现 | 状态 |
 |---|---|---|---|
 | N1 | **高** | `root-on.sh:136` 成功路径仍以 `rmdir` 清理非空 guard——`3d64e09` 修复遗漏的第三处实现（同协议的 post_rescan.sh:149 与 RootBridge.java:456 均已改 `rm -rf`） | **已修**（后续提交 `62c5c30`） |
-| N2 | **高（流程）** | 合并 + 3 个真机修复 + 文档共 8 个提交仅存本地，远端 `origin/main` 停在 `bfe53a4` | **待推送**（需确认） |
+| N2 | **高（流程）** | 合并 + 修复 + 文档共 19 个提交仅存本地，远端 `origin/main` 停在 `bfe53a4` | **未推送**（待确认） |
 | N3 | **高（产物）** | `dist/RODGmsHelper.apk` 陈旧（22:31 构建，早于 `6e1505f` 22:39）：dex 仍含旧 `pm list packages -s` 挂载判定（4 处），与 HEAD 不符；根因为宿主机缺 `zip`，`app/build.sh:89` 打包步骤必失败 | **已重建并根治**（2026-12-18：APK 按 v1.2.7 内容重建，versionCode=14/1.2.7，dex 抽查全绿；`504f8c4`：build.sh 加 zip 缺失时 python zipfile 回退，zip 依赖消除） |
 | N4 | **中（隐私）** | 本报告第四节曾含完整 android_id（`3579…4348` 等两处），违反脱敏要求 | **已脱敏** |
 | N5 | **中** | H4 `rc!=0` 直接抛异常 → `unblock_gms.sh` 校验失败（`exit 1`）时携带 `UNBLOCK_VERIFY_FAILED` 详情的输出被丢弃：ShellWorker 的 `STATE=FAILED` 优雅分支不可达（外层 catch 只返回 ERR 不写状态）；RootBridge 直连版外层 catch 虽写状态但结构化分支同样不可达 | **已修**（后续提交 `62c5c30`：两处调用方包 catch IOException） |
@@ -196,7 +196,7 @@
 1. N1：`root-on.sh:136` `rmdir`→`rm -rf`（1 行，与 3d64e09 对齐）
 2. N5：两处 unblock 调用方包 `catch (IOException)`，失败详情并入 unblockOut 走 contains 分支
 3. N6：RootBridge unblock 分支加 daemon 心跳线程（复用 ShellWorker 模式）
-4. N2：推送 8 个提交（需确认）
+4. ~~N2：推送 8 个提交（需确认）~~ → 仍未推送（当前 19 个提交，`06259c7`）
 5. ~~N3 遗留：`app/build.sh` 加 zip 缺失时 python zipfile 回退~~ ✅ 已修（`504f8c4`）；APK 已重建并验证（versionCode=14/1.2.7，dex 抽查全绿）
 6. LOW 批量（N7-N17）
 7. 重建 APK + 编译验证 + 同步 SRC 工作仓库
