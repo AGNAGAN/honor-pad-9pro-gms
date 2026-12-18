@@ -384,6 +384,32 @@ if [ -f "$VUPD/base.apk" ]; then
   fi
 fi
 
+# --- App data restore AFTER rescan (packages.list now has GMS/GSF rows) ---
+# Moved here from RootBridge/ShellWorker pre-rescan restore: pre-rescan
+# packages.list lacks GMS/GSF rows (APP_DATA_SKIP_NO_UID), so restore must
+# run after PMS has registered the systemless packages.
+if [ -d /data/user/0 ] && [ -r /data/system_ce/0/accounts_ce.db ] && [ -d /data/local/tmp/gms_sys/account_backup/gms_databases ]; then
+  echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true
+  /system/bin/am force-stop com.google.android.gms >/dev/null 2>&1
+  /system/bin/am force-stop com.google.android.gsf >/dev/null 2>&1
+  mkdir -p /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases
+  cp -a /data/local/tmp/gms_sys/account_backup/gms_databases/. /data/user/0/com.google.android.gms/databases/ 2>/dev/null
+  cp -a /data/local/tmp/gms_sys/account_backup/gms_shared_prefs/. /data/user/0/com.google.android.gms/shared_prefs/ 2>/dev/null
+  cp -a /data/local/tmp/gms_sys/account_backup/gsf_databases/. /data/user/0/com.google.android.gsf/databases/ 2>/dev/null
+  gu=$(awk '/^com\.google\.android\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null)
+  gs=$(awk '/^com\.google\.android\.gsf / {print $2; exit}' /data/system/packages.list 2>/dev/null)
+  if [ -z "$gu" ] || [ -z "$gs" ]; then
+    echo "APP_DATA_SKIP_NO_UID (post-rescan packages.list still missing GMS/GSF rows)" >> "$LOG"
+  else
+    chown -R "$gu:$gu" /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs 2>/dev/null
+    chown -R "$gs:$gs" /data/user/0/com.google.android.gsf/databases 2>/dev/null
+    chcon -R u:object_r:privapp_data_file:s0:c512,c768 /data/user/0/com.google.android.gms/databases /data/user/0/com.google.android.gms/shared_prefs /data/user/0/com.google.android.gsf/databases 2>/dev/null
+    echo "APP_DATA_RESTORED gu=$gu gs=$gs" >> "$LOG"
+  fi
+else
+  echo "APP_DATA_SKIP_LOCKED_OR_NO_BACKUP" >> "$LOG"
+fi
+
 set_state "UNBLOCKING"
 UNBLOCK_OK=0
 if LOCK_TOKEN="$LOCK_TOKEN" /system/bin/sh /data/local/tmp/unblock_gms.sh >> "$LOG" 2>&1; then
