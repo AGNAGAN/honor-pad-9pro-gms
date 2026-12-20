@@ -1181,7 +1181,7 @@ public class MainActivity extends Activity {
             if (vn != null && !vn.isEmpty()) return vn;
         } catch (Exception ignored) {
         }
-        return "1.2.7";
+        return "1.2.8";
     }
 
     private static long parseLongSafe(String value, long fallback) {
@@ -1313,7 +1313,7 @@ public class MainActivity extends Activity {
         }
 
         if (!compatOk) {
-            // M3: Distinguish "confirmed mismatch" from "identity unknown" (partial output).
+            // Distinguish "confirmed mismatch" from "identity unknown" (partial output).
             boolean identityKnown = !model.isEmpty() && !sdk.isEmpty() && !kernel.isEmpty();
             if (identityKnown) {
                 setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
@@ -1326,8 +1326,18 @@ public class MainActivity extends Activity {
                 return;
             } else {
                 // Identity unknown (partial status read) — warn but allow retry.
+                // Integration fix: do not fall through into the auto/manual action
+                // flow with an unknown identity; disable actions (refresh stays
+                // available) unless a lock is already active (handled below).
                 setBadge("状态读取不完整", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
                 txtHint.setText("状态读取不完整（model/sdk/kernel 缺失），请点「刷新」重试");
+                if (!lockActive) {
+                    btnPrimary.setEnabled(false);
+                    btnSecondary.setEnabled(false);
+                    btnTertiary.setEnabled(false);
+                    btnRotate.setEnabled(false);
+                    return;
+                }
             }
         }
 

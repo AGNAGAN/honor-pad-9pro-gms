@@ -262,7 +262,7 @@ if rhas; then
 else
   # Invariant 2: if SELinux is already Permissive but :34567 is closed,
   # refuse re-exploitation (would trigger kernel panic on second GhostLock run).
-  # M11: Capture getenforce output via rish with retries (exit code alone is unreliable);
+  # Capture getenforce output via rish with retries (exit code alone is unreliable);
   # reject unknown states instead of assuming Enforcing.
   selinux_state="unknown"
   for _try in 1 2 3; do

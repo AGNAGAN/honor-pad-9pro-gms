@@ -53,7 +53,11 @@ LOCK_GUARD="$LOCK.guard"
 LOCK_STALE_SECONDS=180
 LOCK_RESULT=""
 LOCK_HEARTBEAT_PID=""
-if [ "$STANDALONE" -eq 1 ]; then
+# Caller handoff (LOCK_HELD=1) must preserve the token even when the
+# callback arg is "none" (root-on.sh passes `post_rescan.sh none` with
+# LOCK_HELD=1 + LOCK_TOKEN): STANDALONE only describes the callback,
+# it must not wipe a handed-off lease token.
+if [ "$STANDALONE" -eq 1 ] && [ "${LOCK_HELD:-0}" != "1" ]; then
   LOCK_TOKEN=""
 else
   LOCK_TOKEN="${LOCK_TOKEN:-}"
@@ -228,9 +232,14 @@ lock_cleanup() {
   lock_release || true
 }
 
+as_shell() {
+  (echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null; exec /data/local/tmp/suid 2000 2000 "$@")
+}
+
 if [ -f "$LOG" ]; then
   cp -f "$LOG" "$LOG.prev" 2>/dev/null || true
 fi
+
 echo "=== POST_RESCAN START $(date) (pid=$$) ===" > "$LOG"
 chmod 644 "$LOG" 2>/dev/null || true
 
