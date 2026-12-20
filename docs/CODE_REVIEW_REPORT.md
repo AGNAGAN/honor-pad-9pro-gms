@@ -2,7 +2,7 @@
 
 - 日期：2026-12-16（同日更新：补充真机实测结论；深夜更新：合并后复核新增发现，见第八节）
 - 合并基线：本地 `main` = `bfe53a4`（`fix: fourth rework round ...`），合并上游 `upstream/main` = `c7a19ec`（包含上游 `v1.2.5` / `v1.2.6` 变更），合并提交 `5f8816e`；随后已合并 v1.2.7（`4001e12`，合并提交 `8c0dcb5`）；真机实测阶段另有两个修复提交 `3d64e09`（锁 guard 残留）与 `6e1505f`（挂载判定改用 mountinfo）。
-- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）。真机实测阶段共三个修复提交：`3d64e09`（锁 guard 残留）、`6e1505f`（挂载判定改用 mountinfo）、`d33a416`（root-off 惰性卸载兜底）。随后合并 v1.2.7（`8c0dcb5`）、修复 N1/N5/N6（`62c5c30` + catch 顺序 `248f962`）、build.sh zip 回退（`504f8c4`）、应用数据还原时机修复（`097dc04`，真机 PASS）。当前本地 HEAD = `06259c7`（含 v1.2.7 合并与全部修复），**领先远端 `origin/main`（`bfe53a4`）19 个提交，尚未推送**；真机验证见 `REAL_DEVICE_TEST_CHECKLIST.md`（PASS）。
+- 合并范围：14 个冲突文件逐项整合（保留 ROD-W19 适配与本地返工修复，同时并入上游统一锁、事务式备份、6 小时宽限等改动）。真机实测阶段共三个修复提交：`3d64e09`（锁 guard 残留）、`6e1505f`（挂载判定改用 mountinfo）、`d33a416`（root-off 惰性卸载兜底）。随后合并 v1.2.7（`8c0dcb5`）、修复 N1/N5/N6（`62c5c30` + catch 顺序 `248f962`）、build.sh zip 回退（`504f8c4`）、应用数据还原时机修复（`097dc04`，真机 PASS）、合并上游 v1.2.8（`05c7e1c`，含 epoch_ms 溢出修复与 LOCK_HELD token 保留；PLAY_UID 回退保留 10306）。当前本地 HEAD = `05c7e1c`，已推送 `origin/main`（`bea857f` 之后）；真机验证见 `REAL_DEVICE_TEST_CHECKLIST.md`（PASS）。
 
 > [!IMPORTANT]
 > **验证边界（如实声明）**
@@ -152,7 +152,7 @@
 6. 从外部主机对 `:34567` 的 IPv4/IPv6 实际阻断（仅验证了规则存在与 loopback 可达）。
 7. 可重复构建：构建依赖本机 keystore 与离线补位流程，未在干净环境声明可重复构建。
 
-## 七、合并后复核（2026-12-16 深夜，复核时 HEAD = `10c06f7`；文档更新时 HEAD = `06259c7`，静态审查）
+## 七、合并后复核（2026-12-16 深夜，复核时 HEAD = `10c06f7`；文档更新时 HEAD = `05c7e1c`，静态审查）
 
 > 审计方法：双 subagent 分层审查（Java 层 / shell 脚本层）+ 主会话直接通读全部关键文件交叉验证；adb 不可用，全部结论基于源码实证（行号已逐条核对）。
 
@@ -196,7 +196,7 @@
 1. N1：`root-on.sh:136` `rmdir`→`rm -rf`（1 行，与 3d64e09 对齐）
 2. N5：两处 unblock 调用方包 `catch (IOException)`，失败详情并入 unblockOut 走 contains 分支
 3. N6：RootBridge unblock 分支加 daemon 心跳线程（复用 ShellWorker 模式）
-4. ~~N2：推送 8 个提交（需确认）~~ → 仍未推送（当前 19 个提交，`06259c7`）
+4. ~~N2：推送 8 个提交（需确认）~~ → 已推送（`bea857f`，后续 v1.2.8 合并 `05c7e1c` 已同步推送）
 5. ~~N3 遗留：`app/build.sh` 加 zip 缺失时 python zipfile 回退~~ ✅ 已修（`504f8c4`）；APK 已重建并验证（versionCode=14/1.2.7，dex 抽查全绿）
 6. LOW 批量（N7-N17）
 7. 重建 APK + 编译验证 + 同步 SRC 工作仓库
