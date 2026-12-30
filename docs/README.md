@@ -1,6 +1,6 @@
 # docs/ 文档索引
 
-> 最后整理：2026-12-20（仓库 HEAD `05c7e1c`，含上游 v1.2.8 合并与全部修复，真机验证 PASS）
+> 最后整理：2026-12-30（历史已重写：全部 AGNAGAN 提交邮箱统一为 `123486067+AGNAGAN@users.noreply.github.com`，GitHub 正确显示署名；重写前历史见远端分支 `backup/pre-auth-rewrite`。文档/变更记录中的旧提交哈希对应重写前版本）
 
 ## 当前有效文档
 
